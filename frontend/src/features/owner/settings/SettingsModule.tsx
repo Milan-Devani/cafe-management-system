@@ -61,9 +61,10 @@ export function SettingsModule({ session }: { session: StaffSession }) {
 }
 
 const staffConfig: RecordConfig = {
-  path: 'staff', noun: 'staff account', create: 'Invite staff', noRemove: true, noSearch: true, fields: [
+  path: 'staff', noun: 'staff account', create: 'Add staff', noRemove: true, noSearch: true, fields: [
     { key: 'name', label: 'Name', required: true },
     { key: 'email', label: 'Email', required: true, createOnly: true },
+    { key: 'password', label: 'Password', kind: 'password', required: true, createOnly: true },
     { key: 'role', label: 'Role', kind: 'select', required: true, options: ['owner','manager','kitchen','chef','waiter','cashier','accountant','inventory','delivery','marketing'].map((role) => [role,statusText(role)]) },
     { key: 'active', label: 'Account active', kind: 'boolean', initial: true, editOnly: true },
   ],

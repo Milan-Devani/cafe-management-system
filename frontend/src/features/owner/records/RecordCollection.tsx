@@ -6,7 +6,7 @@ import { Field, Button, Select, Spinner, Search, Empty, Status, ActionMenu, Dial
 
 export type RecordRow = { id: string } & Record<string, unknown>
 type Choices = [string, string][]
-type Kind = 'text' | 'number' | 'money' | 'textarea' | 'boolean' | 'select' | 'list' | 'options' | 'url' | 'date' | 'datetime' | 'tel'
+type Kind = 'text' | 'password' | 'number' | 'money' | 'textarea' | 'boolean' | 'select' | 'list' | 'options' | 'url' | 'date' | 'datetime' | 'tel'
 type Column = { key: string; label: string; kind?: 'money' | 'date' | 'datetime' | 'status' | 'yesno' | 'image'; values?: Choices }
 type EditField = { key: string; label: string; kind?: Kind; required?: boolean; options?: Choices; initial?: string | number | boolean; min?: number; step?: number; createOnly?: boolean; editOnly?: boolean }
 type Choice = { id: string; name: string; price: number }
@@ -133,7 +133,8 @@ function Editor({ config, row, edit, saving, error, onClose, onSave }: {
         const numeric = field.kind === 'money' || field.kind === 'number'
         const defaults = field.kind === 'money' && value != null ? Number(value) / 100 : field.kind === 'datetime' ? dateTimeInput(value) : field.kind === 'date' ? String(value ?? '').slice(0,10) : Array.isArray(value) ? value.join(', ') : String(value ?? '')
         return <Field label={field.label} key={field.key}><input name={field.key} type={numeric ? 'number' : field.kind === 'datetime' ? 'datetime-local' : field.kind === 'url' || field.kind === 'list' ? 'text' : field.kind || 'text'} defaultValue={defaults}
-          required={field.required} step={numeric ? field.step ?? (field.kind === 'money' ? '.01' : '1') : undefined} min={numeric ? field.min ?? 0 : undefined} /></Field>
+          required={field.required} minLength={field.kind === 'password' ? 8 : undefined} autoComplete={field.kind === 'password' ? 'new-password' : undefined}
+          step={numeric ? field.step ?? (field.kind === 'money' ? '.01' : '1') : undefined} min={numeric ? field.min ?? 0 : undefined} /></Field>
       })}
     </div>
     {error && <div className="message-box" role="alert">{error}</div>}

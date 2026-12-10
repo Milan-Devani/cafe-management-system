@@ -234,24 +234,33 @@ admin.get('/staff', async (req, res) => {
 admin.post('/staff', async (req, res) => {
   const staff = await getStaff(req, 'admin')
   const input = z.object({ name: z.string().trim().min(2).max(100), email: z.email().max(254).transform((email) => email.toLowerCase()),
-    role: staffRole }).parse(req.body)
+    role: staffRole, password: z.string().min(8).max(256).optional() }).parse(req.body)
   if (demo) fail(503, 'STAFF_SETUP_REQUIRES_HOSTED_AUTH', 'Switch to hosted authentication to invite additional staff.')
   const client = serviceClient()
   if (!client) fail(503, 'AUTH_UNAVAILABLE', 'Staff invitations require an authorized authentication provider.')
   const existing = await one(db, 'select id from cafe_memberships where cafe_id=$1 and email=$2', [staff.cafeId, input.email])
   if (existing) fail(409, 'STAFF_EXISTS', 'This person is already part of your café.')
-  const { data, error } = await client.auth.admin.inviteUserByEmail(input.email, { data: { name: input.name } })
-  if (error || !data.user) fail(502, 'INVITE_FAILED', 'The invitation could not be sent.')
+  const { data, error } = input.password
+    ? await client.auth.admin.createUser({ email: input.email, password: input.password, email_confirm: true, user_metadata: { name: input.name } })
+    : await client.auth.admin.inviteUserByEmail(input.email, { data: { name: input.name } })
+  if (error || !data.user) fail(502, 'STAFF_CREATE_FAILED', 'The staff account could not be created. Check whether this email already has a Supabase account.')
   const staffUserId = data.user.id
-  const result = await mutate(staff.cafeId, async (tx, emit) => {
-    const row = await one<{ id: string }>(tx, `insert into cafe_memberships(cafe_id,user_id,email,name,role)
-      values ($1,$2,$3,$4,$5) returning id,name,email,role,active,created_at`, [
-      staff.cafeId, staffUserId, input.email, input.name, input.role,
-    ])
-    await audit(tx, staff, 'staff.invited', row!.id)
-    await emit('staff.updated', row!.id)
-    return row
-  })
+  let result
+  try {
+    result = await mutate(staff.cafeId, async (tx, emit) => {
+      const row = await one<{ id: string }>(tx, `insert into cafe_memberships(cafe_id,user_id,email,name,role)
+        values ($1,$2,$3,$4,$5) returning id,name,email,role,active,created_at`, [
+        staff.cafeId, staffUserId, input.email, input.name, input.role,
+      ])
+      await audit(tx, staff, input.password ? 'staff.created' : 'staff.invited', row!.id)
+      await emit('staff.updated', row!.id)
+      return row
+    })
+  } catch (failure) {
+    const { error: cleanupError } = await client.auth.admin.deleteUser(staffUserId)
+    if (cleanupError) console.error('Failed to remove staff account after membership creation failed', { code: cleanupError.code })
+    throw failure
+  }
   res.status(201).json(json(result))
 })
 
