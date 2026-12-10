@@ -1,0 +1,139 @@
+/* Hallmark v2.0.0 | Kitchen display | Scan-first operational workbench */
+/* Ticket status and item notes remain readable from a prep station. */
+.kitchen-title h1 {
+  color: var(--color-ink);
+  font-family: var(--font-display);
+  font-size: clamp(2.25rem, 4vw, 3.65rem);
+  font-weight: 500;
+  line-height: 1.02;
+  overflow-wrap: break-word;
+}
+
+.kitchen-tools,
+.kitchen-sync,
+.kitchen-ticket-meta,
+.ticket-age,
+.kitchen-priority,
+.kitchen-item-label {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+}
+
+.kitchen-sync {
+  color: var(--color-success);
+  font-size: .82rem;
+  font-weight: 600;
+  white-space: nowrap;
+  margin-right: .35rem;
+}
+
+.kitchen-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: .65rem;
+  margin: 0 0 .95rem;
+}
+
+.kitchen-filter .search {
+  flex: 0 1 18rem;
+}
+
+.kitchen-filter .select-trigger {
+  min-width: 9.5rem;
+}
+
+.kitchen-board[data-single="true"] {
+  display: block;
+}
+
+.kitchen-board[data-single="true"] .kitchen-column {
+  max-width: 38rem;
+}
+
+.kitchen-empty {
+  min-height: 5.5rem;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  padding: .75rem;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius);
+  color: var(--color-muted);
+  text-align: center;
+  font-size: .83rem;
+}
+
+.kitchen-empty p {
+  margin: .35rem 0 0;
+}
+
+.kitchen-ticket-meta {
+  justify-content: space-between;
+}
+
+.kitchen-ticket-items {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: .55rem;
+}
+
+.kitchen-item-label {
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}
+
+.kitchen-item-label input {
+  accent-color: var(--color-accent);
+  margin: 0;
+  width: 1rem;
+  flex: 0 0 1rem;
+}
+
+.kitchen-item-label[data-completed="true"] {
+  color: var(--color-muted);
+  text-decoration: line-through;
+}
+
+.ticket-item-note {
+  overflow-wrap: anywhere;
+}
+
+.kitchen-priority,
+.ticket-age[data-overdue="true"] {
+  color: var(--color-warn);
+  font-weight: 650;
+}
+
+.kitchen-priority {
+  font-size: .8rem;
+}
+
+.ticket[data-priority="true"] {
+  border-color: var(--color-warn);
+}
+
+.kitchen-alert {
+  margin-bottom: .85rem;
+}
+
+.kitchen-print > :last-child {
+  margin-top: 1rem;
+}
+
+.kitchen-print p {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+}
+
+@media (max-width: 620px) {
+  .kitchen-sync { display: none; }
+  .kitchen-filter .search { flex-basis: 100%; }
+  .kitchen-filter .select-trigger { flex: 1 1 8.5rem; min-width: 0; }
+  .ticket-actions .button { min-height: 2.75rem; }
+}
