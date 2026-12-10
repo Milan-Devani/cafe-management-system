@@ -21,6 +21,14 @@ One café contains branches, settings, staff memberships, tables, and a menu. Ea
 
 ## Component system
 
+The frontend lives in `frontend/src`. The `app/` folder owns routing, the application shell, and global styles. Each portal loads its own feature.
+
+- `features/customer/` contains the guest menu, cart, phone verification, and order tracking. `CustomerPage` loads the menu, and `CustomerMenu` coordinates guest actions with the cart and order components.
+- `features/kitchen/` contains the board, ticket controls, and ticket dialogs. The board owns live updates and sends data and callbacks to its ticket components.
+- `features/owner/` contains the workspace and separate modules for dining, catalog, inventory, finance, and other owner tools. Record editing is reused within the owner feature.
+- `features/staff/` provides the sign-in gate shared by owner and kitchen screens.
+- `shared/ui/` provides controls, overlays, and status feedback. `shared/api/` owns requests, sessions, and live connections. Shared code can be used by features without depending on any portal.
+
 Shared Radix-based controls, theme variables, keyboard focus, status labels, search, tables, responsive dialogs, and action menus support all three portals. The owner view prioritizes one floor plan and the day's operating data. The kitchen view prioritizes readable tickets and one next action per ticket. The guest view centers product photography, menu categories, and cart access.
 
 ## Security boundaries

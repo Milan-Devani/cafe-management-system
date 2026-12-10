@@ -1,6 +1,8 @@
 import 'dotenv/config';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Transaction } from '@electric-sql/pglite';
 import type { Pool, PoolClient } from 'pg';
 
@@ -84,11 +86,13 @@ async function openHostedDatabase(connectionString: string): Promise<Database> {
 
 async function openEmbeddedDatabase(): Promise<Database> {
   const { PGlite } = await import('@electric-sql/pglite');
-  const configuredPath = process.env.DEMO_DATABASE_PATH ?? '.local-data/postgres';
+  const legacyPath = fileURLToPath(new URL('../.local-data/postgres', import.meta.url));
+  const configuredPath = process.env.DEMO_DATABASE_PATH
+    ?? (existsSync(legacyPath) ? legacyPath : '.local-data/postgres');
   const dataPath = [':memory:', 'memory://'].includes(configuredPath) ? 'memory://' : resolve(configuredPath);
   if (dataPath !== 'memory://') await mkdir(dataPath, { recursive: true });
   const postgres = await PGlite.create(dataPath);
-  const directory = new URL('../supabase/migrations/', import.meta.url);
+  const directory = new URL('./supabase/migrations/', import.meta.url);
   try {
     await postgres.exec('create table if not exists app_schema_migrations (name text primary key)');
     const applied = await postgres.query<{ name: string }>('select name from app_schema_migrations');
@@ -104,7 +108,7 @@ async function openEmbeddedDatabase(): Promise<Database> {
     }
     const seedMarker = 'local-demo-fixtures';
     if (process.env.CAFE_DEMO_SEED !== 'false' && !appliedNames.has(seedMarker)) {
-      const seed = await readFile(new URL('../supabase/demo.sql', import.meta.url), 'utf8');
+      const seed = await readFile(new URL('./supabase/demo.sql', import.meta.url), 'utf8');
       await postgres.transaction(async (tx) => {
         await tx.exec(seed);
         await tx.query('insert into app_schema_migrations(name) values ($1)', [seedMarker]);

@@ -2,6 +2,7 @@ services:
   - type: web
     name: cafe-workspace-api
     runtime: node
+    rootDir: server
     plan: free
     buildCommand: npm ci --omit=dev
     startCommand: npm start

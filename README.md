@@ -2,12 +2,22 @@
 
 Three connected portals for a single café, with a tenant-scoped PostgreSQL schema. Ember & Oak is the seeded development café.
 
+## Project folders
+
+| Folder | Contents | Deployment root |
+| --- | --- | --- |
+| [frontend/](frontend/) | Vite app, React screens, public assets, and frontend environment template | `frontend` on Vercel |
+| [server/](server/) | Express API, Supabase migrations, backend tests, and backend environment template | `server` on Render |
+
+Each folder has its own `package.json` and `package-lock.json`. The repository root provides commands for running both apps together and running browser tests.
+
 ## Run locally
 
 Use Node.js 22.12 or newer.
 
 ```sh
 npm ci
+npm run setup
 npm run dev
 ```
 
@@ -15,7 +25,9 @@ Open [Owner workspace](http://localhost:5173/owner), [Kitchen display](http://lo
 
 The [printable demo QR sheet](docs/demo-qr.html) targets localhost. For a demo on your local network, set `FRONTEND_URL` to the phone-accessible origin before starting the API. Run `node scripts/demo-qr.mjs <frontend-origin>` and print the regenerated sheet.
 
-The API listens on port 5000. Local records persist in `.local-data/postgres` across restarts. The development database automatically applies migrations and seeds one café on its first run. Use a separate `DEMO_DATABASE_PATH` for a fresh demo. `CAFE_DEMO_SEED=false` disables fixtures for a fresh database.
+The API listens on port 5000. Local records persist in `server/.local-data/postgres` across restarts. If a database already exists at the former repository-root path `.local-data/postgres`, the API uses it by default. The development database automatically applies migrations and seeds one café on its first run. Set a separate `DEMO_DATABASE_PATH` in `server/.env` for a fresh demo. `CAFE_DEMO_SEED=false` disables fixtures for a fresh database.
+
+For separate local terminals, run `npm run dev` from each app folder after installing its dependencies with `npm ci`. Put API overrides in `server/.env` and frontend overrides in `frontend/.env`. The frontend proxies requests to the local API when `VITE_API_ORIGIN` is empty.
 
 ## Run checks
 
@@ -42,4 +54,4 @@ Production deployment and live verification of Supabase Auth, private Storage, W
 - [HTTP API](docs/api.md)
 - [Deployment, scheduling, and recovery](docs/deployment.md)
 
-Menu demo photography in `public/menu/` was generated with ImageGen. The hero prompt specified a walnut café table, latte art, croissant, and morning side light. The thumbnail prompt requested a matching 3-by-3 contact sheet of the nine seeded menu products. Replace the images through menu settings when configuring a live café.
+Menu demo photography in `frontend/public/menu/` was generated with ImageGen. The hero prompt specified a walnut café table, latte art, croissant, and morning side light. The thumbnail prompt requested a matching 3-by-3 contact sheet of the nine seeded menu products. Replace the images through menu settings when configuring a live café.
