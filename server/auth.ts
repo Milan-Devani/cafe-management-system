@@ -5,7 +5,8 @@ import { authClient, demo, mockOtp, otpCode } from './config.js'
 import { db } from './data.js'
 import { mutate, revokeSockets } from './events.js'
 import { fail, hash, json, one, phone, qrText, rateLimit, token, uuid } from './http.js'
-import { activeSession, getCafe, getQr, type Customer } from './queries.js'
+import { activeSession, getCafe, getPublicCafe, getQr, type Customer } from './queries.js'
+import { canUseChannel, directChannel, slugInput } from './fulfillment-data.js'
 
 export interface Staff {
   kind: 'staff'
@@ -157,35 +158,39 @@ auth.post('/logout', async (req, res) => {
 })
 
 const requestSchema = z.object({
-  qr: qrText,
+  qr: qrText.optional(),
+  channel: directChannel.optional(),
+  cafe: slugInput.optional(),
   name: z.string().trim().min(2).max(100),
   phone,
   email: z.string().trim().email().max(254).or(z.literal('')).optional(),
   marketingConsent: z.boolean().default(false),
-})
+}).refine((input) => Boolean(input.qr) !== Boolean(input.channel && input.cafe),'Select a table, pickup or delivery.')
 const otpOptions = { expiresIn: 300, resendIn: 45, digits: mockOtp ? 4 : 6, demo: mockOtp }
 
 auth.post('/otp/request', rateLimit(20, 10 * 60_000), async (req, res) => {
   const input = requestSchema.parse(req.body)
-  const table = await getQr(db, input.qr)
-  const cafe = await getCafe(db, table.cafe_id)
+  const table = input.qr ? await getQr(db,input.qr) : undefined
+  const cafe = table ? await getCafe(db, table.cafe_id) : await getPublicCafe(input.cafe)
+  if (!table && (!input.channel || !canUseChannel(cafe.settings,input.channel))) fail(409,'ORDER_CHANNEL_DISABLED','This ordering option is unavailable.')
   if (cafe.settings.emailRequired === true && !input.email) fail(400, 'EMAIL_REQUIRED', 'Enter your email to continue.')
   const result = await db.transaction(async (tx) => {
-    await tx.query('select pg_advisory_xact_lock(hashtext($1))', [`${table.cafe_id}:${input.phone}`])
-    const session = await activeSession(tx, table.cafe_id, table.id, true)
-    if (!session) fail(409, 'TABLE_NOT_SEATED', 'Ask your server to open a dining session for this table.')
+    await tx.query('select pg_advisory_xact_lock(hashtext($1))', [`${cafe.id}:${input.phone}`])
     const limits = await one<{ last_request: Date | null; recent_attempts: number }>(tx,
       `select max(created_at) last_request,count(*)::int recent_attempts from otp_challenges
-      where cafe_id=$1 and phone=$2 and created_at>now()-interval '1 hour'`, [table.cafe_id, input.phone])
+      where cafe_id=$1 and phone=$2 and created_at>now()-interval '1 hour'`, [cafe.id, input.phone])
     const retry = limits?.last_request && Math.ceil((new Date(limits.last_request).getTime() + otpOptions.resendIn * 1000 - Date.now()) / 1000)
     if ((limits?.recent_attempts || 0) >= 8) return { retry: 3600, id: '' }
     if (retry && retry > 0) return { retry, id: '' }
+    const session = table ? await activeSession(tx,cafe.id,table.id,true)
+      : await one<{ id: string }>(tx,'insert into table_sessions(cafe_id,channel) values($1,$2) returning id',[cafe.id,input.channel])
+    if (!session) fail(409, 'TABLE_NOT_SEATED', 'Ask your server to open a dining session for this table.')
     await tx.query(`update otp_challenges set consumed_at=now()
-      where cafe_id=$1 and phone=$2 and consumed_at is null`, [table.cafe_id, input.phone])
+      where cafe_id=$1 and phone=$2 and consumed_at is null`, [cafe.id, input.phone])
     const challenge = await one<{ id: string }>(tx, `insert into otp_challenges
       (cafe_id,table_session_id,name,phone,email,marketing_consent,expires_at)
       values ($1,$2,$3,$4,$5,$6,now()+interval '5 minutes') returning id`, [
-      table.cafe_id, session.id, input.name, input.phone, input.email || null, input.marketingConsent,
+      cafe.id, session.id, input.name, input.phone, input.email || null, input.marketingConsent,
     ])
     return { retry: 0, id: challenge!.id }
   })
@@ -198,7 +203,7 @@ auth.post('/otp/request', rateLimit(20, 10 * 60_000), async (req, res) => {
     if (!client) fail(503, 'OTP_UNAVAILABLE', 'Phone verification is temporarily unavailable.')
     const { error } = await client.auth.signInWithOtp({ phone: input.phone })
     if (error) {
-      await db.query('update otp_challenges set consumed_at=now() where cafe_id=$1 and id=$2', [table.cafe_id, result.id])
+      await db.query('update otp_challenges set consumed_at=now() where cafe_id=$1 and id=$2', [cafe.id, result.id])
       fail(503, 'OTP_UNAVAILABLE', 'We couldn’t send a verification code. Please try again shortly.')
     }
   }

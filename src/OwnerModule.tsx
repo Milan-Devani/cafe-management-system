@@ -7,19 +7,27 @@ import type { Cafe, Category, DashboardData, MenuItem, Order, ServiceRequest, St
 import { dateLabel, orderNumber, timeLabel } from './models'
 import { ActionMenu, Button, Dialog, Empty, Field, Search, Select, Spinner, Status, statusText } from './ui'
 import { RecordCollection, type RecordConfig, type RecordRow, downloadCsv } from './Records'
+import { OwnerPayments } from './OwnerPayments'
+import { OwnerFulfillment } from './OwnerFulfillment'
+import { InventoryOperations } from './InventoryOperations'
+import { PartnerIntegrations } from './PartnerIntegrations'
+import { CashRegister } from './CashRegister'
 
 const managers = ['owner', 'manager', 'admin']
 const headers: Record<string, [string, string]> = {
   orders: ['Live orders', 'Follow tickets from first order to table service.'],
   tables: ['Tables & QR', 'Seat guests, settle table bills and keep the floor ready.'],
   requests: ['Service requests', 'Acknowledge and complete requests from seated guests.'],
+  fulfillment: ['Pickup & delivery', 'Track orders through kitchen preparation, handoff and collection.'],
   menu: ['Menu management', 'Edit what guests see when they scan a table QR.'],
   inventory: ['Inventory', 'Track ingredients and the recipes that use them.'],
   customers: ['Customers & rewards', 'Browse verified guest profiles and manage return-visit offers.'],
   reservations: ['Reservations & waitlist', 'Organize upcoming bookings and walk-in parties.'],
   expenses: ['Billing & expenses', 'Record operating expenses and view confirmed income.'],
+  'cash-register': ['Cash register', 'Count the drawer and save the daily closing balance.'],
   reports: ['Business reports', 'Review café performance over time and export your numbers.'],
   settings: ['Café settings', 'Manage your café details, dining preferences and staff access.'],
+  integrations: ['Delivery integrations', 'View partner connection status and test local kitchen tickets.'],
 }
 
 export function OwnerModule({ module: propModule, session }: { module?: string; session: StaffSession }) {
@@ -32,12 +40,15 @@ export function OwnerModule({ module: propModule, session }: { module?: string; 
     {module === 'tables' && <Tables session={session} />}
     {module === 'menu' && <MenuManager cafe={session.cafe} />}
     {module === 'requests' && <Requests session={session} />}
+    {module === 'fulfillment' && <OwnerFulfillment session={session} />}
     {module === 'inventory' && <Inventory cafe={session.cafe} />}
     {module === 'customers' && <Customers session={session} />}
     {module === 'reservations' && <Reservations cafe={session.cafe} />}
-    {module === 'expenses' && <Finances cafe={session.cafe} />}
+    {module === 'expenses' && <Finances session={session} />}
+    {module === 'cash-register' && <CashRegister cafe={session.cafe}/>}
     {module === 'reports' && <Reports cafe={session.cafe} />}
     {module === 'settings' && <SettingsModule session={session} />}
+    {module === 'integrations' && <PartnerIntegrations canManage={session.user.role === 'owner'}/>}
     {!headers[module] && <Empty title="Tool not found"><Button asChild variant="secondary"><Link to="/owner">Back to the workspace</Link></Button></Empty>}
   </div>
 }
@@ -85,7 +96,7 @@ function Elapsed({ since }: { since: string }) {
 }
 
 type TableAction = 'qr' | 'edit' | 'create' | 'seat' | 'close' | 'rotate-qr' | 'clean' | 'bill' | 'remove' | 'ticket'
-type Bill = { total: number; paid: number; due: number; tax: number; subtotal: number; status: string }
+type Bill = { total: number; paid: number; due: number; tax: number; subtotal: number; status: string; orderCount: number }
 
 function Tables({ session }: { session: StaffSession }) {
   const query = useRead<Table[]>('/owner/tables?limit=100')
@@ -105,6 +116,13 @@ function Tables({ session }: { session: StaffSession }) {
   const menu = useRead<MenuItem[]>(action === 'ticket' ? '/owner/menu?limit=100' : null)
   const canEdit = managers.includes(session.user.role)
   const canBill = canEdit || session.user.role === 'cashier'
+  const checkoutPath = table?.sessionId && action === 'bill' && canBill ? `/owner/sessions/${table.sessionId}/checkout` : null
+  const online = useRead<{ status: string; provider: string } | null>(checkoutPath)
+  async function reconcileCheckout(cancel: boolean) {
+    setError('')
+    try { await save({ path: `${checkoutPath}/reconcile`, body: { cancel } }) }
+    catch (failure) { setError(errorText(failure)) }
+  }
   function open(next: TableAction, id?: string) {
     setError('')
     setMethod('cash')
@@ -179,7 +197,12 @@ function Tables({ session }: { session: StaffSession }) {
         {action === 'bill' && <DataState loading={bill.isLoading} error={bill.error} retry={bill.refetch}>
           {bill.data && <>
             <div><div className="summary-row"><strong>Total</strong><span>{money(bill.data.total, session.cafe.currency)}</span></div><div className="summary-row"><strong>Paid</strong><span>{money(bill.data.paid, session.cafe.currency)}</span></div><div className="summary-row"><strong>Balance due</strong><strong>{money(bill.data.due, session.cafe.currency)}</strong></div></div>
-            {bill.data.due > 0 && canBill && <div className="form-grid">
+            {online.data && <div className="form-stack">
+              <p>This bill has an open online checkout.</p>
+              <div className="inline-actions"><Button variant="secondary" disabled={isLoading} onClick={() => void reconcileCheckout(false)}>Check payment</Button>
+                <Button variant="secondary" disabled={isLoading} onClick={() => void reconcileCheckout(true)}>Cancel online checkout</Button></div>
+            </div>}
+            {bill.data.due > 0 && canBill && !online.data && <div className="form-grid">
               <Field label="Amount received"><input name="amount" type="number" min=".01" step=".01" max={bill.data.due / 100} defaultValue={bill.data.due / 100} required /></Field>
               <Field label="Payment method"><Select value={method} onValueChange={setMethod} options={[{ value: 'cash', label: 'Cash' }, { value: 'card', label: 'Card at counter' }, { value: 'upi', label: 'UPI at counter' }]} /></Field>
             </div>}
@@ -191,7 +214,8 @@ function Tables({ session }: { session: StaffSession }) {
         </DataState>}
         {error && <div className="message-box" role="alert">{error}</div>}
         <div className="dialog-actions"><Button variant="secondary" onClick={close}>Cancel</Button>
-          {action !== 'bill' || (canBill && bill.data && bill.data.due > 0) ? <Button type="submit" variant={['remove','rotate-qr'].includes(action) ? 'destructive' : 'primary'} disabled={isLoading || (action === 'ticket' && !Object.values(ticket).some((quantity) => quantity > 0))}>{isLoading ? <Spinner /> : action === 'bill' ? 'Record payment' : titles[action]}</Button> : null}
+          {action !== 'bill' || (canBill && bill.data && bill.data.status !== 'paid' && bill.data.orderCount > 0 && !online.data)
+            ? <Button type="submit" variant={['remove','rotate-qr'].includes(action) ? 'destructive' : 'primary'} disabled={isLoading || online.isFetching || (action === 'ticket' && !Object.values(ticket).some((quantity) => quantity > 0))}>{isLoading ? <Spinner /> : action === 'bill' ? bill.data?.due ? 'Record payment' : 'Settle bill' : titles[action]}</Button> : null}
         </div>
       </form>}
     </Dialog>
@@ -218,13 +242,15 @@ function Orders({ session }: { session: StaffSession }) {
     {error && !order && <div className="message-box" role="alert">{error}</div>}
     <DataState loading={query.isLoading} error={query.error} retry={query.refetch}>
       <div className="panel table-wrap">{matches.length ? <table className="data-table"><thead><tr><th>Order</th><th>Table / source</th><th>Customer</th><th>Status</th><th>Total</th><th>Actions</th></tr></thead>
-        <tbody>{matches.map((row) => <tr key={row.id}><td><strong>{orderNumber(row.number)}</strong><small>{dateLabel(row.createdAt)} · {timeLabel(row.createdAt, session.cafe.timezone)}</small></td><td>{row.tableName || statusText(row.source)}</td><td>{row.customerName || '—'}</td><td><Status value={row.status} /></td><td className="money-cell">{money(row.total, session.cafe.currency)}</td><td><div className="inline-actions"><Button variant="ghost" size="sm" onClick={() => { setError(''); setParams({ order: row.id }) }}>View</Button>{row.status === 'ready' && <Button size="sm" onClick={() => serve(row.id)} disabled={isLoading}>Mark served</Button>}</div></td></tr>)}</tbody>
+        <tbody>{matches.map((row) => <tr key={row.id}><td><strong>{orderNumber(row.number)}</strong><small>{dateLabel(row.createdAt)} · {timeLabel(row.createdAt, session.cafe.timezone)}</small></td><td>{row.tableName || statusText(row.source)}</td><td>{row.customerName || '—'}</td><td><Status value={row.status} /></td><td className="money-cell">{money(row.total, session.cafe.currency)}</td><td><div className="inline-actions"><Button variant="ghost" size="sm" onClick={() => { setError(''); setParams({ order: row.id }) }}>View</Button>{row.status === 'ready' && row.tableName && <Button size="sm" onClick={() => serve(row.id)} disabled={isLoading}>Mark served</Button>}</div></td></tr>)}</tbody>
       </table> : <Empty title="No matching orders" />}</div>
     </DataState>
     <Dialog open={!!order} onOpenChange={(value) => { if (!value) setParams({}) }} title={order ? `Order ${orderNumber(order.number)}` : 'Order'} description={order?.tableName || (order && statusText(order.source))}>
       {order && <><Status value={order.status} />{order.items.map((item) => <div key={item.id} className="summary-row"><span>{item.quantity} × {item.name}{item.notes && <small className="muted"> ({item.notes})</small>}</span><span>{money(item.unitPrice * item.quantity, session.cafe.currency)}</span></div>)}<div className="summary-row"><strong>Total</strong><strong>{money(order.total, session.cafe.currency)}</strong></div>
         {error && <p className="form-error" role="alert">{error}</p>}
-        {order.status === 'ready' && <div className="dialog-actions"><Button onClick={() => serve(order.id)} disabled={isLoading}>Mark served</Button></div>}
+        {order.status === 'ready' && <div className="dialog-actions">{order.tableName
+          ? <Button onClick={() => serve(order.id)} disabled={isLoading}>Mark served</Button>
+          : <Button asChild><Link to="/owner/fulfillment">Manage handoff</Link></Button>}</div>}
       </>}
     </Dialog>
   </>
@@ -242,7 +268,7 @@ function Requests({ session }: { session: StaffSession }) {
     try { await save({ path: `/owner/requests/${id}`, method: 'PATCH', body: { status } }) }
     catch (failure) { setError(errorText(failure)) }
   }
-  const active = ['requested','acknowledged','in_progress']
+  const active = ['pending','requested','acknowledged','in_progress']
   const items = (query.data ?? []).filter((item) => filter === 'all' || (filter === 'active' ? active.includes(item.status) : item.status === filter))
   return <>
     {canEdit && <SwitchTabs value={view} onChange={setView} tabs={[['requests','Guest requests'],['types','Request types']]} />}
@@ -252,7 +278,7 @@ function Requests({ session }: { session: StaffSession }) {
       <DataState loading={query.isLoading} error={query.error} retry={query.refetch}>
         <div className="panel table-wrap">{items.length ? <table className="data-table"><thead><tr><th>Request</th><th>Table</th><th>Waiting</th><th>Status</th><th>Actions</th></tr></thead><tbody>
           {items.map((item) => <tr key={item.id}><td><strong>{item.type}</strong><small>{item.notes}</small></td><td>{item.tableName}</td><td>{active.includes(item.status) ? <Elapsed since={item.createdAt} /> : '—'}</td><td><Status value={item.status} /></td><td className="inline-actions">
-            {item.status === 'requested' && <Button variant="secondary" size="sm" onClick={() => process(item.id, 'acknowledged')} disabled={isLoading}>Acknowledge</Button>}
+            {['pending','requested'].includes(item.status) && <Button variant="secondary" size="sm" onClick={() => process(item.id, 'acknowledged')} disabled={isLoading}>Acknowledge</Button>}
             {active.includes(item.status) && <Button size="sm" onClick={() => process(item.id, 'completed')} disabled={isLoading}><Check size={15} /> Complete</Button>}
           </td></tr>)}
         </tbody></table> : <Empty title="No requests in this view" icon={<Bell size={22} />} />}</div>
@@ -308,7 +334,10 @@ function Inventory({ cafe }: { cafe: Cafe }) {
     { key: 'inventoryItemId', label: 'Ingredient', kind: 'select', options: stockOptions, required: true },
     { key: 'quantity', label: 'Quantity used per item', kind: 'number', min: .001, step: .001, required: true },
   ], columns: [{ key: 'menuItemId', label: 'Menu item', values: menuOptions }, { key: 'inventoryItemId', label: 'Ingredient', values: stockOptions }, { key: 'quantity', label: 'Quantity used' }] }
-  return <><SwitchTabs value={view} onChange={setView} tabs={[['inventory','Ingredients'],['recipes','Recipe ingredients']]} /><RecordCollection key={view} config={view === 'inventory' ? ingredients : recipes} cafe={cafe} /></>
+  return <><SwitchTabs value={view} onChange={setView} tabs={[['inventory','Ingredients'],['recipes','Recipe ingredients'],['suppliers','Suppliers'],
+    ['purchases','Purchase orders'],['batches','Stock batches'],['movements','Movements'],['forecast','Forecast']]} />
+    {['inventory','recipes'].includes(view) ? <RecordCollection key={view} config={view === 'inventory' ? ingredients : recipes} cafe={cafe} />
+      : <InventoryOperations key={view} view={view} cafe={cafe}/>}</>
 }
 
 function Reservations({ cafe }: { cafe: Cafe }) {
@@ -329,18 +358,30 @@ function Reservations({ cafe }: { cafe: Cafe }) {
   return <><SwitchTabs value={view} onChange={setView} tabs={[['reservations','Reservations'],['waitlist','Waitlist']]} /><RecordCollection key={view} config={viewConfig} cafe={cafe} /></>
 }
 
-function Finances({ cafe }: { cafe: Cafe }) {
+function Finances({ session }: { session: StaffSession }) {
+  const cafe = session.cafe
   const [view, setView] = useState('expenses')
   const expenses: RecordConfig = { path: 'expenses', noun: 'expense', create: 'Add expense', fields: [
     { key: 'category', label: 'Expense category', required: true }, { key: 'amount', label: 'Amount', kind: 'money', min: .01, required: true },
     { key: 'spentAt', label: 'Date paid', kind: 'date', initial: new Date().toISOString().slice(0,10) }, { key: 'description', label: 'Description', kind: 'textarea' },
   ], columns: [{ key: 'category', label: 'Expense' }, { key: 'description', label: 'Description' }, { key: 'spentAt', label: 'Paid on', kind: 'date' }, { key: 'amount', label: 'Amount', kind: 'money' }] }
-  return <><SwitchTabs value={view} onChange={setView} tabs={[['expenses','Expenses'],['income','Income']]} />{view === 'expenses' ? <RecordCollection config={expenses} cafe={cafe} /> : <Reports cafe={cafe} />}</>
+  const income:RecordConfig={ path:'income',noun:'income record',create:'Add other income',
+    fields:[{key:'category',label:'Income category',required:true},{key:'description',label:'Description',required:true},
+      {key:'amount',label:'Amount',kind:'money',min:.01,required:true},{key:'earnedAt',label:'Date received',kind:'date',required:true},
+      {key:'method',label:'Method',kind:'select',options:['cash','upi','card','bank_transfer'].map((method)=>[method,statusText(method)]),initial:'cash'}],
+    columns:[{key:'category',label:'Category'},{key:'description',label:'Description'},{key:'earnedAt',label:'Date',kind:'date'},
+      {key:'method',label:'Method',kind:'status'},{key:'amount',label:'Amount',kind:'money'}] }
+  return <><SwitchTabs value={view} onChange={setView} tabs={[['expenses','Expenses'],['income','Other income'],['payments','Payments & refunds']]} />
+    {view === 'payments' ? <OwnerPayments session={session} /> : <RecordCollection key={view} config={view === 'expenses' ? expenses : income} cafe={cafe} />}</>
 }
 
 function Reports({ cafe }: { cafe: Cafe }) {
   const [period, setPeriod] = useState('7')
-  const query = useRead<DashboardData>(`/owner/dashboard?days=${period}`)
+  const query = useRead<Pick<DashboardData,'revenueTrend'> & {
+    costs?: { expenses: number; ingredients: number; tax: number; discounts: number; refunds: number; otherIncome: number }
+    paymentMethods?: { method: string; payments: number; amount: number }[]
+    expenseCategories?: { category: string; amount: number }[]
+  }>(`/owner/reports?days=${period}`)
   const data = query.data?.revenueTrend ?? []
   const total = data.reduce((sum, row) => sum + Number(row.revenue), 0)
   const tickets = data.reduce((sum, row) => sum + Number(row.orders), 0)
@@ -348,15 +389,32 @@ function Reports({ cafe }: { cafe: Cafe }) {
     <div className="module-toolbar"><Select value={period} onValueChange={setPeriod} ariaLabel="Reporting period" options={[{ value: '7', label: 'Last 7 days' }, { value: '30', label: 'Last 30 days' }, { value: '90', label: 'Last 90 days' }]} />
       <Button variant="secondary" disabled={!data.length} onClick={() => downloadCsv(`daily-sales-${period}.csv`, [['Date','Confirmed sales','Orders'], ...data.map((row) => [row.date, Number(row.revenue) / 100, row.orders])])}><Download size={16} /> Export sales CSV</Button></div>
     <DataState loading={query.isLoading} error={query.error} retry={query.refetch}>
-      <div className="stats-grid"><div className="metric"><div className="metric-label">Confirmed sales</div><div className="metric-value">{money(total,cafe.currency)}</div></div><div className="metric"><div className="metric-label">Order count</div><div className="metric-value">{tickets}</div></div></div>
+      <div className="stats-grid">{[
+        ['Confirmed sales', money(total,cafe.currency)],
+        ['Orders', tickets],
+        ['Operating expenses', money(query.data?.costs?.expenses,cafe.currency)],
+        ['Ingredient cost', money(query.data?.costs?.ingredients,cafe.currency)],
+        ['Refunds', money(query.data?.costs?.refunds,cafe.currency)],
+        ['Receipts less refunds', money(total-(query.data?.costs?.refunds ?? 0),cafe.currency)],
+        ['Other income', money(query.data?.costs?.otherIncome,cafe.currency)],
+      ].map(([label, value]) => <div className="metric" key={label}><div className="metric-label">{label}</div><div className="metric-value">{value}</div></div>)}</div>
       <div className="panel table-wrap">{data.length ? <table className="data-table"><thead><tr><th>Service date</th><th>Orders</th><th>Confirmed sales</th></tr></thead><tbody>{[...data].reverse().map((row) => <tr key={row.date}><td>{dateLabel(row.date, { day: 'numeric', month: 'short', year: 'numeric' })}</td><td>{row.orders}</td><td className="money-cell">{money(row.revenue,cafe.currency)}</td></tr>)}</tbody></table> : <Empty title="No sales in this date range" />}</div>
+      <div className="form-grid report-breakdown">
+        <section className="panel editing-panel"><h2>Payment methods</h2>{query.data?.paymentMethods?.length
+          ? query.data.paymentMethods.map((entry) => <div className="summary-row" key={entry.method}><span>{statusText(entry.method)} <small className="muted">({entry.payments})</small></span><strong>{money(entry.amount,cafe.currency)}</strong></div>)
+          : <p className="muted">No payments in this date range.</p>}</section>
+        <section className="panel editing-panel"><h2>Expenses by category</h2>{query.data?.expenseCategories?.length
+          ? query.data.expenseCategories.map((entry) => <div className="summary-row" key={entry.category}><span>{entry.category}</span><strong>{money(entry.amount,cafe.currency)}</strong></div>)
+          : <p className="muted">No expenses in this date range.</p>}</section>
+      </div>
     </DataState>
   </>
 }
 
 function Customers({ session }: { session: StaffSession }) {
   const cafe = session.cafe
-  const [view, setView] = useState('customers')
+  const marketingOnly = session.user.role === 'marketing'
+  const [view, setView] = useState(marketingOnly ? 'campaigns' : 'customers')
   const menu = useRead<MenuItem[]>(view === 'rewards' ? '/owner/menu?limit=100' : null)
   const options = (menu.data ?? []).map((item): [string,string] => [item.id,item.name])
   const config: RecordConfig = view === 'rewards' ? { path: 'rewards', noun: 'reward', create: 'Add complimentary rule', archive: true, fields: [
@@ -373,11 +431,12 @@ function Customers({ session }: { session: StaffSession }) {
       { key: 'name', label: 'Customer' }, { key: 'phone', label: 'Mobile' }, { key: 'visits', label: 'Visits' }, { key: 'points', label: 'Points' },
       { key: 'lastVisitAt', label: 'Last visit', kind: 'date' }, { key: 'marketingConsent', label: 'WhatsApp consent', kind: 'yesno' },
     ] }
-  return <><SwitchTabs value={view} onChange={setView} tabs={[['customers','Customer directory'],['rewards','Complimentary rules'],['campaigns','WhatsApp campaigns']]} /><RecordCollection key={view} config={config} cafe={cafe} /></>
+  return <>{!marketingOnly && <SwitchTabs value={view} onChange={setView} tabs={[['customers','Customer directory'],['rewards','Complimentary rules'],['campaigns','WhatsApp campaigns']]} />}<RecordCollection key={view} config={config} cafe={cafe} /></>
 }
 
 function SettingsModule({ session }: { session: StaffSession }) {
   const [tab, setTab] = useState('settings')
+  const [provider, setProvider] = useState<string>()
   const entity = useRead<Cafe & { taxBps: number }>('/owner/settings')
   const [save, { isLoading }] = useAction()
   const [feedback, setFeedback] = useState<{ error: boolean; message: string }>()
@@ -392,13 +451,19 @@ function SettingsModule({ session }: { session: StaffSession }) {
         settings: { ...entity.data?.settings,
           welcomeMessage: String(form.get('welcomeMessage')), emailRequired: form.get('emailRequired') === 'on',
           loyaltyEnabled: form.get('loyaltyEnabled') === 'on', pointsPerHundred: Number(form.get('pointsPerHundred')),
+          pointValue: Math.round(Number(form.get('pointValue')) * 100),
+          partialPayments: form.get('partialPayments') === 'on',
+          onlinePaymentProvider: provider ?? entity.data?.settings?.onlinePaymentProvider ?? 'disabled',
+          takeawayEnabled: form.get('takeawayEnabled') === 'on',
+          deliveryEnabled: form.get('deliveryEnabled') === 'on',
+          reactivationEnabled: form.get('reactivationEnabled') === 'on',
         },
       } })
       setFeedback({ error: false, message: 'Café settings saved.' })
     } catch (error) { setFeedback({ error: true, message: errorText(error) }) }
   }
   return <>
-    <SwitchTabs value={tab} onChange={setTab} tabs={[['settings','Business details'],['staff','Staff accounts']]} />
+    {session.user.role === 'owner' && <SwitchTabs value={tab} onChange={setTab} tabs={[['settings','Business details'],['staff','Staff accounts']]} />}
     {tab === 'staff' ? <RecordCollection cafe={session.cafe} config={staffConfig} /> :
       <DataState loading={entity.isLoading} error={entity.error} retry={entity.refetch}>
         {entity.data && <form className="panel editing-panel form-stack" onSubmit={update}>
@@ -409,17 +474,27 @@ function SettingsModule({ session }: { session: StaffSession }) {
             <Field label="Description"><textarea name="description" defaultValue={entity.data.description} /></Field>
             <Field label="Guest menu welcome message"><textarea name="welcomeMessage" defaultValue={String(entity.data.settings?.welcomeMessage ?? '')} /></Field>
             <Field label="Tax percentage"><input name="tax" type="number" min="0" max="100" step=".01" defaultValue={(entity.data.taxBps ?? 0) / 100} /></Field>
-            <Field label="Points per ₹100 spent"><input name="pointsPerHundred" type="number" min="0" defaultValue={Number(entity.data.settings?.pointsPerHundred ?? 10)} /></Field>
+            <Field label={`Points per ${money(10000,entity.data.currency)} spent`}><input name="pointsPerHundred" type="number" min="0" max="1000" defaultValue={Number(entity.data.settings?.pointsPerHundred ?? 10)} /></Field>
+            <Field label="Redemption value per point"><input name="pointValue" type="number" min="0" max="100" step=".01" defaultValue={Number(entity.data.settings?.pointValue ?? 100) / 100} /></Field>
+            <Field label="Online checkout"><Select value={provider ?? String(entity.data.settings?.onlinePaymentProvider ?? 'disabled')} onValueChange={setProvider}
+              ariaLabel="Online checkout" options={[{ value: 'disabled', label: 'Disabled' }, { value: 'razorpay', label: 'Razorpay' }, { value: 'cashfree', label: 'Cashfree' }]} /></Field>
           </div>
           <div className="form-grid"><label className="inline-actions"><input type="checkbox" name="emailRequired" defaultChecked={!!entity.data.settings?.emailRequired} /> Require guest email</label><label className="inline-actions"><input type="checkbox" name="loyaltyEnabled" defaultChecked={entity.data.settings?.loyaltyEnabled !== false} /> Award loyalty points</label></div>
+          <div className="form-grid"><label className="inline-actions"><input type="checkbox" name="partialPayments" defaultChecked={entity.data.settings?.partialPayments !== false} /> Allow partial payments</label><label className="inline-actions"><input type="checkbox" name="reactivationEnabled" defaultChecked={entity.data.settings?.reactivationEnabled !== false} /> Run active reactivation campaigns</label></div>
+          <div className="form-grid"><label className="inline-actions"><input type="checkbox" name="takeawayEnabled" defaultChecked={entity.data.settings?.takeawayEnabled !== false} /> Accept pickup orders</label><label className="inline-actions"><input type="checkbox" name="deliveryEnabled" defaultChecked={entity.data.settings?.deliveryEnabled === true} /> Accept delivery orders</label></div>
           {feedback && <p className={feedback.error ? 'form-error' : 'muted'} role="status">{feedback.message}</p>}
-          <div className="dialog-actions"><Button type="submit" disabled={isLoading}>{isLoading ? <Spinner /> : 'Save settings'}</Button></div>
+          {session.user.role === 'owner' && <div className="dialog-actions"><Button type="submit" disabled={isLoading}>{isLoading ? <Spinner /> : 'Save settings'}</Button></div>}
         </form>}
       </DataState>}
   </>
 }
 
 const staffConfig: RecordConfig = {
-  path: 'staff', noun: 'staff account', create: 'Invite staff', readOnly: true, fields: [],
+  path: 'staff', noun: 'staff account', create: 'Invite staff', noRemove: true, noSearch: true, fields: [
+    { key: 'name', label: 'Name', required: true },
+    { key: 'email', label: 'Email', required: true, createOnly: true },
+    { key: 'role', label: 'Role', kind: 'select', required: true, options: ['owner','manager','kitchen','chef','waiter','cashier','accountant','inventory','delivery','marketing'].map((role) => [role,statusText(role)]) },
+    { key: 'active', label: 'Account active', kind: 'boolean', initial: true, editOnly: true },
+  ],
   columns: [{ key: 'name', label: 'Name' }, { key: 'email', label: 'Email' }, { key: 'role', label: 'Role', kind: 'status' }, { key: 'active', label: 'Access', kind: 'status' }],
 }

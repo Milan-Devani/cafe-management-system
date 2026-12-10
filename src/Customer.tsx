@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react'
-import { useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { z } from 'zod'
 import { Controller, useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -10,7 +10,8 @@ import {
   Plus, ReceiptText, ShoppingBag, Utensils, WifiOff,
 } from 'lucide-react'
 import { apiBase, errorText, money, useAction, useCustomerToken, useLive, useRead, useSetCustomerToken } from './client'
-import { Button, Dialog, Empty, Search, Select, Spinner, Status } from './ui'
+import { GuestCheckout, type CheckoutContext } from './OnlineCheckout'
+import { Button, Dialog, Empty, Search, Select, Spinner, Status, statusText } from './ui'
 import { orderNumber } from './models'
 import './customer.css'
 
@@ -32,6 +33,7 @@ type MenuItem = {
 type MenuOption = { id: string; name: string; price: number }
 type Cafe = {
   id: string
+  slug: string
   name: string
   currency?: string
   description?: string | null
@@ -40,7 +42,7 @@ type Cafe = {
   welcomeMessage?: string | null
   emailRequired?: boolean
   taxBps?: number
-  settings?: { emailRequired?: boolean; welcomeMessage?: string; address?: string; loyaltyEnabled?: boolean; pointValue?: number }
+  settings?: { emailRequired?: boolean; welcomeMessage?: string; address?: string; loyaltyEnabled?: boolean; pointValue?: number; takeawayEnabled?: boolean; deliveryEnabled?: boolean }
 }
 type Table = { id: string; name?: string; label?: string; number?: string | number }
 type Session = { id: string; status?: string; closedAt?: string | null; billRequestedAt?: string | null }
@@ -74,12 +76,14 @@ type Dining = {
   customer?: CustomerProfile
   bill?: CustomerBill | number | null
   serviceTypes?: ServiceType[]
+  fulfillment?: { status: string; customerAddress?: string; postalCode?: string; pickupAt?: string; statusReason?: string }
 }
 type OtpChallenge = { challengeId: string; expiresIn: number; resendIn: number; demo: boolean; digits: number }
 type OtpVerification = { token: string; customer: CustomerProfile; returning: boolean }
 type Identity = z.infer<typeof identitySchema>
-type OrderPayload = { qr: string; items: CartLine[]; notes?: string; idempotencyKey: string; redeemPoints?: number }
-type Cart = { lines: CartLine[]; notes: string; redeemPoints?: number; attempt?: OrderPayload }
+type OrderPayload = CheckoutContext & { items: CartLine[]; notes?: string; idempotencyKey: string; redeemPoints?: number;
+  fulfillment?: { address?: string; postalCode?: string; pickupAt?: string } }
+type Cart = { lines: CartLine[]; notes: string; redeemPoints?: number; attempt?: OrderPayload; address?: string; postalCode?: string; pickupAt?: string }
 type Write = ReturnType<typeof useAction>[0]
 
 const identitySchema = z.object({
@@ -257,8 +261,8 @@ function ItemDialog({ item, initial, currency, onClose, onSave }: {
   )
 }
 
-function Identification({ qr, requiredEmail, busy, write, onVerified, onBack }: {
-  qr: string
+function Identification({ context, requiredEmail, busy, write, onVerified, onBack }: {
+  context: CheckoutContext
   requiredEmail: boolean
   busy: boolean
   write: Write
@@ -300,7 +304,7 @@ function Identification({ qr, requiredEmail, busy, write, onVerified, onBack }: 
       const next = await write<OtpChallenge>({
         path: '/auth/otp/request',
         audience: 'public',
-        body: { qr, name: identity.name, phone, email: identity.email || undefined, marketingConsent: identity.marketingConsent },
+        body: { ...context, name: identity.name, phone, email: identity.email || undefined, marketingConsent: identity.marketingConsent },
       })
       const timestamp = Date.now()
       setCode('')
@@ -323,6 +327,7 @@ function Identification({ qr, requiredEmail, busy, write, onVerified, onBack }: 
       await onVerified(verified)
     } catch (error) {
       setOtpError(errorText(error))
+      setCode('')
     }
   }
 
@@ -527,7 +532,7 @@ function Profile({ customer, loyalty, busy, error, onClose, onSave }: {
   </Dialog>
 }
 
-function DiningSummary({ dining, currency, fallbackServices, busy, statusMessage, onRequest, onBill, onReceipt, onFeedback, canGiveFeedback, sectionRef }: {
+function DiningSummary({ dining, currency, fallbackServices, busy, statusMessage, onRequest, onBill, onReceipt, onFeedback, canGiveFeedback, sectionRef, context }: {
   dining: Dining
   currency: string
   fallbackServices: ServiceType[]
@@ -539,11 +544,14 @@ function DiningSummary({ dining, currency, fallbackServices, busy, statusMessage
   onFeedback: () => void
   canGiveFeedback: boolean
   sectionRef: RefObject<HTMLElement | null>
+  context: CheckoutContext
 }) {
   const active = !dining.session?.closedAt && dining.session?.status !== 'closed'
   const total = typeof dining.bill === 'number' ? dining.bill : dining.bill?.total
   const bill = typeof dining.bill === 'object' ? dining.bill : null
   const paid = bill?.status === 'paid'
+  const remote = 'channel' in context
+  const handoff = dining.fulfillment
   const billRequested = Boolean(dining.session?.billRequestedAt)
   const services = (dining.serviceTypes || fallbackServices).filter(service => service.active !== false)
   const foundRequest = (id: string) => dining.requests.some(request =>
@@ -561,22 +569,32 @@ function DiningSummary({ dining, currency, fallbackServices, busy, statusMessage
         </div>
         <div className="customer-rows">
           <aside className="customer-track-panel">
-            <h3 className="customer-track-panel-title"><ReceiptText size={18} /> Table bill</h3>
+            <h3 className="customer-track-panel-title"><ReceiptText size={18} /> {remote ? 'Order total' : 'Table bill'}</h3>
             {bill?.subtotal !== undefined && <div className="customer-total"><span>Subtotal</span><strong>{money(bill.subtotal, currency)}</strong></div>}
             {Boolean(bill?.tax) && <div className="customer-total"><span>Tax</span><strong>{money(bill?.tax, currency)}</strong></div>}
             {Boolean(bill?.discount) && <div className="customer-total"><span>Discount</span><strong>−{money(bill?.discount, currency)}</strong></div>}
             <div className="customer-total customer-tab-total"><span>Total</span><strong>{money(total, currency)}</strong></div>
             {!paid && typeof bill?.due === 'number' && bill.due !== total && <div className="customer-total"><span>Amount due</span><strong>{money(bill.due, currency)}</strong></div>}
             {bill?.status && <Status value={bill.status} />}
-            {active && !paid && <div className="customer-panel-action">
+            {active && !paid && !remote && <div className="customer-panel-action">
               <Button variant="secondary" disabled={busy || billRequested} onClick={onBill}>{billRequested ? 'Bill requested' : 'Request bill'}</Button>
             </div>}
+            {active && <GuestCheckout context={context} ready={!paid && Boolean(bill?.due) &&
+              dining.orders.every((order) => ['served','completed','rejected','cancelled'].includes(order.status))} />}
             {paid && <div className="customer-panel-action">
               <Button variant="secondary" onClick={onReceipt} disabled={busy}><ArrowDownToLine size={16} /> Download receipt</Button>
               {canGiveFeedback && <Button variant="ghost" onClick={onFeedback} disabled={busy}>Leave feedback</Button>}
             </div>}
           </aside>
-          {active && <aside className="customer-track-panel">
+          {remote && handoff && <aside className="customer-track-panel customer-rows">
+            <h3 className="customer-track-panel-title">{context.channel === 'delivery' ? 'Delivery' : 'Pickup'}</h3>
+            <Status value={handoff.status === 'queued' && dining.orders.some((order) => order.status === 'ready') ? 'ready' : handoff.status} />
+            {handoff.customerAddress && <p>{handoff.customerAddress}, {handoff.postalCode}</p>}
+            {handoff.pickupAt && <p>Scheduled pickup at {new Date(handoff.pickupAt).toLocaleString()}</p>}
+            {handoff.statusReason && <p role="status">{handoff.statusReason}</p>}
+            {!paid && <p className="customer-micro">{context.channel === 'delivery' ? 'You can pay your driver at handoff.' : 'You can pay at the pickup counter.'}</p>}
+          </aside>}
+          {active && !remote && <aside className="customer-track-panel">
             <h3 className="customer-track-panel-title"><BellRing size={18} /> Table assistance</h3>
             {dining.orders.some(order => order.status === 'served') && <p className="customer-micro">Enjoy your meal! Need anything else?</p>}
             {services.length > 0 && <ul className="customer-services">
@@ -598,7 +616,7 @@ function DiningSummary({ dining, currency, fallbackServices, busy, statusMessage
   )
 }
 
-function CustomerMenu({ menu, qr, storageKey }: { menu: Menu; qr?: string; storageKey: string }) {
+function CustomerMenu({ menu, qr, channel, storageKey }: { menu: Menu; qr?: string; channel?: 'takeaway' | 'delivery'; storageKey: string }) {
   const [cart, setCart] = useState(() => loadCart(storageKey))
   const [category, setCategory] = useState('all')
   const [query, setQuery] = useState('')
@@ -614,13 +632,17 @@ function CustomerMenu({ menu, qr, storageKey }: { menu: Menu; qr?: string; stora
   const [feedbackError, setFeedbackError] = useState('')
   const [offline, setOffline] = useState(!navigator.onLine)
   const [busy, setBusy] = useState(false)
+  const [quotedPostal, setQuotedPostal] = useState('')
   const pendingOrder = useRef(false)
   const trackingRef = useRef<HTMLElement>(null)
   const token = useCustomerToken()
   const setToken = useSetCustomerToken()
   const reducedMotion = useReducedMotion()
   const [write, mutation] = useAction()
-  const diningQuery = useRead<Dining>(token && qr ? `/customer/orders?qr=${encodeURIComponent(qr)}` : null, 'customer')
+  const context: CheckoutContext | undefined = qr ? { qr } : channel ? { channel,cafe:menu.cafe.slug } : undefined
+  const diningQuery = useRead<Dining>(token && context ? `/customer/orders?${new URLSearchParams(context)}` : null, 'customer')
+  const quote = useRead<{fee:number;minimumOrder:number;name:string}>(quotedPostal
+    ? `/public/delivery-quote?${new URLSearchParams({cafe:menu.cafe.slug,postalCode:quotedPostal})}` : null, 'public')
   const staleSession = Boolean(menu.session?.id && diningQuery.data?.session?.id && menu.session.id !== diningQuery.data.session.id)
   const dining = staleSession ? undefined : diningQuery.data
   const customer = dining?.customer || latestCustomer?.customer
@@ -639,13 +661,16 @@ function CustomerMenu({ menu, qr, storageKey }: { menu: Menu; qr?: string; stora
     const item = itemsById.get(line.itemId)
     return item ? total + getOptionDetails(item, line).unit * line.quantity : total
   }, 0)
-  const pointValue = menu.cafe.settings?.pointValue ?? 100
+  const pointValue = menu.cafe.settings?.loyaltyEnabled === false ? 0 : menu.cafe.settings?.pointValue ?? 100
   const points = customer?.points
   const maximumPoints = pointValue > 0 ? Math.min(points || 0, Math.floor(subtotal / pointValue), 100000) : 0
   const redeemPoints = Math.min(cart.redeemPoints || 0, maximumPoints)
   const discount = redeemPoints * pointValue
-  const tax = Math.round((subtotal - discount) * (menu.cafe.taxBps || 0) / 10000)
-  const total = subtotal - discount + tax
+  const postal = (cart.postalCode || '').toUpperCase().replace(/[\s-]/g,'')
+  const deliveryQuote = quotedPostal === postal ? quote.data : undefined
+  const fee = channel === 'delivery' ? deliveryQuote?.fee ?? 0 : 0
+  const tax = Math.round((subtotal + fee - discount) * (menu.cafe.taxBps || 0) / 10000)
+  const total = subtotal + fee - discount + tax
   const invalidCartLines = cart.lines.some(line => {
     const item = itemsById.get(line.itemId)
     return !item?.available || (line.rewardId && rewards && !rewards.some(reward => reward.id === line.rewardId)) ||
@@ -654,10 +679,12 @@ function CustomerMenu({ menu, qr, storageKey }: { menu: Menu; qr?: string; stora
   })
   const orders = dining?.orders.length || 0
   const billStatus = typeof dining?.bill === 'object' ? dining.bill?.status : undefined
-  const canOrder = Boolean(qr && menu.session && !menu.session.closedAt && !['closed', 'cancelled'].includes(menu.session.status || '') && (!billStatus || billStatus === 'unpaid'))
+  const remoteAvailable = channel === 'delivery' ? menu.cafe.settings?.deliveryEnabled === true : channel === 'takeaway' && menu.cafe.settings?.takeawayEnabled !== false
+  const canOrder = Boolean(remoteAvailable ? !orders : qr && menu.session && !menu.session.closedAt && !['closed', 'cancelled'].includes(menu.session.status || '') && (!billStatus || billStatus === 'unpaid'))
+  const invalidDelivery = channel === 'delivery' && (!deliveryQuote || (cart.address?.trim().length ?? 0) < 8 || subtotal < deliveryQuote.minimumOrder)
   const isWorking = busy || mutation.isLoading
   const isVerified = Boolean(token) && !diningQuery.isError && !staleSession
-  const displayTable = tableName(menu.table)
+  const displayTable = channel ? channel === 'delivery' ? 'Delivery' : 'Pickup' : tableName(menu.table)
   const cafe = menu.cafe
 
   useEffect(() => {
@@ -692,15 +719,17 @@ function CustomerMenu({ menu, qr, storageKey }: { menu: Menu; qr?: string; stora
   }
 
   async function placeOrder() {
-    if (!qr || !canOrder || pendingOrder.current || !cart.lines.length) return
+    if (!context || !canOrder || pendingOrder.current || !cart.lines.length) return
     setCheckoutError('')
     pendingOrder.current = true
     setBusy(true)
     const attempt = cart.attempt || {
-      qr, items: cart.lines,
+      ...context, items: cart.lines,
       notes: cart.notes.trim() || undefined,
       idempotencyKey: crypto.randomUUID(),
       redeemPoints: redeemPoints || undefined,
+      fulfillment: channel ? { address: cart.address, postalCode: postal || undefined,
+        pickupAt: cart.pickupAt ? new Date(cart.pickupAt).toISOString() : undefined } : undefined,
     }
     updateCart({ ...cart, attempt })
     try {
@@ -729,7 +758,7 @@ function CustomerMenu({ menu, qr, storageKey }: { menu: Menu; qr?: string; stora
   }
 
   function startCheckout() {
-    if (!canOrder || !cart.lines.length || (invalidCartLines && !cart.attempt) || offline || isWorking) return
+    if (!canOrder || !cart.lines.length || ((invalidCartLines || invalidDelivery) && !cart.attempt) || offline || isWorking) return
     if (!isVerified) {
       setStage('identity')
       return
@@ -774,10 +803,10 @@ function CustomerMenu({ menu, qr, storageKey }: { menu: Menu; qr?: string; stora
   }
 
   async function downloadReceipt() {
-    if (!qr || !token || isWorking) return
+    if (!context || !token || isWorking) return
     setBusy(true)
     try {
-      const response = await fetch(`${apiBase}/customer/receipt?qr=${encodeURIComponent(qr)}`, { headers: { Authorization: `Bearer ${token}` } })
+      const response = await fetch(`${apiBase}/customer/receipt`, { headers: { Authorization: `Bearer ${token}` } })
       if (!response.ok) throw new Error('Your receipt is unavailable right now. Please try again.')
       const url = URL.createObjectURL(await response.blob())
       const link = document.createElement('a')
@@ -793,7 +822,7 @@ function CustomerMenu({ menu, qr, storageKey }: { menu: Menu; qr?: string; stora
   }
 
   async function sendFeedback(rating: number, comment: string) {
-    if (!qr || isWorking) return
+    if (!context || isWorking) return
     setFeedbackError('')
     try {
       await write({ path: '/customer/feedback', audience: 'customer', body: { rating, comment } })
@@ -843,12 +872,17 @@ function CustomerMenu({ menu, qr, storageKey }: { menu: Menu; qr?: string; stora
       </nav>
       <div className="customer-width customer-content">
         {offline && <p className="customer-warning customer-offline" role="status"><WifiOff size={16} /> You’re offline. Your cart will be here when you reconnect.</p>}
-        {!canOrder && !orders && <p className="customer-warning">{qr ? 'Ask a staff member to open this table before placing an order.' : 'To place an order, scan the QR code on your table.'}</p>}
+        {!qr && !channel && <div className="customer-actions">
+          {cafe.settings?.takeawayEnabled !== false && <Button asChild variant="secondary"><Link to={`/menu?cafe=${encodeURIComponent(cafe.slug)}&channel=takeaway`}>Order for pickup</Link></Button>}
+          {cafe.settings?.deliveryEnabled && <Button asChild variant="secondary"><Link to={`/menu?cafe=${encodeURIComponent(cafe.slug)}&channel=delivery`}>Order delivery</Link></Button>}
+        </div>}
+        {!canOrder && !orders && <p className="customer-warning">{channel ? 'This ordering option is currently unavailable.' : qr ? 'Ask a staff member to open this table before placing an order.' : 'For dine-in ordering, scan the QR code on your table.'}</p>}
         {customer?.name && <div className="customer-guest">
           <span>{latestCustomer?.returning || Boolean(customer.visits) ? `Welcome back, ${customer.name.split(' ')[0]}!` : `Welcome, ${customer.name.split(' ')[0]}!`}</span>
           <Button variant="ghost" size="sm" onClick={() => { setProfileError(''); setShowProfile(true) }}>{points !== undefined && cafe.settings?.loyaltyEnabled !== false ? `${points} points` : 'Your profile'}</Button>
         </div>}
-        {dining && orders > 0 && <DiningSummary
+        {context && dining && orders > 0 && <DiningSummary
+          context={context}
           dining={dining}
           currency={currency}
           fallbackServices={menu.serviceTypes}
@@ -861,6 +895,8 @@ function CustomerMenu({ menu, qr, storageKey }: { menu: Menu; qr?: string; stora
           canGiveFeedback={!submittedFeedback}
           sectionRef={trackingRef}
         />}
+        {channel && (dining?.session?.closedAt || dining?.fulfillment?.status === 'cancelled') &&
+          <Button variant="secondary" onClick={() => { setToken('');setLatestCustomer(null);setSubmittedFeedback(false);setNotice('') }}>Start a new order</Button>}
         <section aria-labelledby="customer-menu-heading">
           <header className="customer-section-title">
             <h2 id="customer-menu-heading">{currentCategory?.name || 'Explore the menu'}</h2>
@@ -908,8 +944,8 @@ function CustomerMenu({ menu, qr, storageKey }: { menu: Menu; qr?: string; stora
         description={stage === 'identity' ? 'Enter your details to place your order and enjoy rewards on your future visits.' : displayTable || undefined}
         className="customer-overlay"
       >
-        {stage === 'identity' && qr ? (
-          <Identification qr={qr} requiredEmail={Boolean(cafe.settings?.emailRequired || cafe.emailRequired)} busy={isWorking} write={write} onVerified={completeIdentity} onBack={() => setStage('cart')} />
+        {stage === 'identity' && context ? (
+          <Identification context={context} requiredEmail={Boolean(cafe.settings?.emailRequired || cafe.emailRequired)} busy={isWorking} write={write} onVerified={completeIdentity} onBack={() => setStage('cart')} />
         ) : (
           <div className="customer-form">
             {cart.lines.map((line, index) => {
@@ -946,6 +982,21 @@ function CustomerMenu({ menu, qr, storageKey }: { menu: Menu; qr?: string; stora
                   <input type="number" inputMode="numeric" className="customer-input" min={0} max={maximumPoints} value={redeemPoints}
                     onChange={event => updateCart({ ...cart, redeemPoints: Math.min(maximumPoints, Math.max(0, Math.floor(Number(event.target.value) || 0))) })} />
                 </label>}
+                {channel === 'delivery' && <>
+                  <label className="customer-field">Delivery address<textarea className="customer-input" disabled={Boolean(cart.attempt)} value={cart.address ?? ''} maxLength={350}
+                    onChange={(event) => updateCart({ ...cart,address:event.target.value })}/></label>
+                  <label className="customer-field">Postal code<input className="customer-input" disabled={Boolean(cart.attempt)} value={cart.postalCode ?? ''} maxLength={12}
+                    onChange={(event) => updateCart({ ...cart,postalCode:event.target.value })}/></label>
+                  <Button variant="secondary" disabled={Boolean(cart.attempt) || !/^[A-Z0-9]{3,10}$/.test(postal)}
+                    onClick={() => { if (quotedPostal === postal) void quote.refetch(); else setQuotedPostal(postal) }}>Check delivery area</Button>
+                  {quote.isFetching && <Spinner label="Checking delivery area" />}
+                  {quote.isError && quotedPostal === postal && <p className="form-error">{errorText(quote.error)}</p>}
+                  {deliveryQuote && <p className="customer-micro">{deliveryQuote.name}. Minimum order {money(deliveryQuote.minimumOrder,currency)}.</p>}
+                </>}
+                {channel === 'takeaway' && <label className="customer-field">Schedule pickup (optional)
+                  <input type="datetime-local" className="customer-input" value={cart.pickupAt ?? ''} disabled={Boolean(cart.attempt)}
+                    onChange={(event) => updateCart({ ...cart,pickupAt:event.target.value })} />
+                </label>}
                 <label className="customer-field">
                   Order notes
                   <textarea className="customer-input" rows={2} maxLength={250} value={cart.notes} disabled={Boolean(cart.attempt)} onChange={event => updateCart({ ...cart, notes: event.target.value })} />
@@ -953,14 +1004,15 @@ function CustomerMenu({ menu, qr, storageKey }: { menu: Menu; qr?: string; stora
                 <div className="customer-rows customer-estimate">
                   {(tax > 0 || discount > 0) && <div className="customer-total"><span>Subtotal</span><strong>{money(subtotal, currency)}</strong></div>}
                   {discount > 0 && <div className="customer-total"><span>Points discount</span><strong>−{money(discount, currency)}</strong></div>}
+                  {fee > 0 && <div className="customer-total"><span>Delivery fee</span><strong>{money(fee,currency)}</strong></div>}
                   {tax > 0 && <div className="customer-total"><span>Estimated tax</span><strong>{money(tax, currency)}</strong></div>}
                   <div className="customer-total"><span>Estimated total</span><strong>{money(total, currency)}</strong></div>
                 </div>
-                {!canOrder && <p className="customer-warning">{qr ? 'Ask a staff member to open this table before placing your order.' : 'Scan the QR code on your table to place an order.'}</p>}
+                {!canOrder && <p className="customer-warning">{orders && channel ? 'You already have an order for this checkout.' : 'Ordering is unavailable here.'}</p>}
                 {invalidCartLines && !cart.attempt && <p className="customer-warning" role="alert">Some items or options have changed. Edit or remove them to continue.</p>}
                 {checkoutError && <p className="customer-warning" role="alert">{checkoutError}</p>}
                 {cart.attempt && <p className="customer-warning">We couldn’t confirm your last attempt. Retry to check for the existing order or submit the same one.</p>}
-                <Button onClick={startCheckout} disabled={isWorking || !canOrder || (invalidCartLines && !cart.attempt) || offline}>
+                <Button onClick={startCheckout} disabled={isWorking || !canOrder || ((invalidCartLines || invalidDelivery) && !cart.attempt) || offline}>
                   {isWorking ? 'Placing order…' : cart.attempt ? 'Retry order' : 'Place order'}<ArrowRight size={17} aria-hidden="true" />
                 </Button>
               </>
@@ -978,8 +1030,12 @@ function CustomerMenu({ menu, qr, storageKey }: { menu: Menu; qr?: string; stora
 
 export default function Customer() {
   const { qr } = useParams<{ qr: string }>()
-  useLive('customer', qr)
-  const path = qr ? `/public/menu?qr=${encodeURIComponent(qr)}` : '/public/menu'
+  const [params] = useSearchParams()
+  const cafe = params.get('cafe')?.slice(0, 100)
+  const requestedChannel = params.get('channel')
+  const channel = !qr && (requestedChannel === 'takeaway' || requestedChannel === 'delivery') ? requestedChannel : undefined
+  useLive('customer', qr, cafe)
+  const path = qr ? `/public/menu?qr=${encodeURIComponent(qr)}` : cafe ? `/public/menu?cafe=${encodeURIComponent(cafe)}` : '/public/menu'
   const menu = useRead<Menu>(path, 'public')
   const lastMenu = useRef<{ path: string; menu: Menu }>(null)
   const displayed = menu.data || (!menu.isError && lastMenu.current?.path === path ? lastMenu.current.menu : undefined)
@@ -987,8 +1043,8 @@ export default function Customer() {
     if (menu.data) lastMenu.current = { path, menu: menu.data }
   }, [path, menu.data])
   if (displayed) {
-    const key = cartKey(qr, displayed)
-    return <CustomerMenu key={key} storageKey={key} menu={displayed} qr={qr} />
+    const key = cartKey(qr || channel, displayed)
+    return <CustomerMenu key={key} storageKey={key} menu={displayed} qr={qr} channel={channel} />
   }
   return <main className="customer customer-width customer-standalone">
     {menu.isLoading || menu.isFetching ? <Spinner label="Loading the menu" /> : (

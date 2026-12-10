@@ -26,7 +26,8 @@ export interface Table {
 export interface Session {
   id: string
   cafe_id: string
-  table_id: string
+  table_id: string | null
+  channel: 'dine_in' | 'takeaway' | 'delivery' | 'zomato' | 'swiggy'
   status: string
   opened_at: Date
   closed_at: Date | null
@@ -80,8 +81,8 @@ export async function getPublicCafe(slug?: string) {
 
 export function publicCafe(cafe: Cafe) {
   const { settings, ...brand } = cafe
-  const { primaryColor, welcomeMessage, emailRequired, phoneNumber, address, loyaltyEnabled, pointsPerHundred, pointValue, heroImage } = settings
-  return { ...brand, settings: { primaryColor, welcomeMessage, emailRequired, phoneNumber, address, loyaltyEnabled, pointsPerHundred, pointValue, heroImage } }
+  const { primaryColor, welcomeMessage, emailRequired, phoneNumber, address, loyaltyEnabled, pointsPerHundred, pointValue, heroImage, takeawayEnabled, deliveryEnabled } = settings
+  return { ...brand, settings: { primaryColor, welcomeMessage, emailRequired, phoneNumber, address, loyaltyEnabled, pointsPerHundred, pointValue, heroImage, takeawayEnabled, deliveryEnabled } }
 }
 
 export async function getQr(runner: QueryRunner, qr: string) {

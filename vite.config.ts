@@ -1,9 +1,16 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwind from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
-export default defineConfig({
+const apiTarget = `http://127.0.0.1:${process.env.CAFE_API_PORT || '5000'}`
+
+export default defineConfig(({ mode }) => {
+  const origin = loadEnv(mode, process.cwd()).VITE_API_ORIGIN?.replace(/\/$/, '')
+  const remoteMenu = origin
+    ? new RegExp(`^${origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/api/public/menu(?:\\?|$)`)
+    : undefined
+  return {
   plugins: [
     react(),
     tailwind(),
@@ -22,7 +29,7 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,woff2,svg}'],
         navigateFallbackDenylist: [/^\/api\//, /^\/socket\.io\//],
         runtimeCaching: [{
-          urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname === '/api/public/menu',
+          urlPattern: remoteMenu ?? (({ url, sameOrigin }) => sameOrigin && url.pathname === '/api/public/menu'),
           handler: 'NetworkFirst',
           options: {
             cacheName: 'public-cafe-menu',
@@ -39,8 +46,18 @@ export default defineConfig({
   ],
   server: {
     proxy: {
-      '/api': 'http://127.0.0.1:5000',
-      '/socket.io': { target: 'http://127.0.0.1:5000', ws: true },
+      '/api': apiTarget,
+      '/socket.io': { target: apiTarget, ws: true },
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'react-runtime'
+        },
+      },
+    },
+  },
+  }
 })

@@ -20,21 +20,21 @@ async function summary(cafe: Cafe, days: number) {
         >=timezone($2,now())::date-($3::int-1)) revenue,
       (select count(*)::int from orders where cafe_id=$1 and status not in ('cancelled','rejected') and timezone($2,created_at)::date
         >=timezone($2,now())::date-($3::int-1)) orders,
-      (select count(*)::int from table_sessions where cafe_id=$1 and status='active') active_tables,
+      (select count(*)::int from table_sessions where cafe_id=$1 and status='active' and channel='dine_in') active_tables,
       (select count(*)::int from customers where cafe_id=$1) customers,
       (select count(*)::int from orders where cafe_id=$1 and status in ('new','accepted','preparing','ready','served')) unpaid_orders,
       (select coalesce(avg(total),0)::int from orders where cafe_id=$1 and status='completed' and timezone($2,updated_at)::date
         >=timezone($2,now())::date-($3::int-1)) average_order`, params),
     db.query(`with dates as (
-      select (timezone($2,now())::date-n)::date day from generate_series(0,$3::int-1) n
+      select (timezone($2,now())::date-n)::date as service_date from generate_series(0,$3::int-1) n
     ), sales as (
-      select timezone($2,created_at)::date day,sum(amount)::int revenue from payments
-      where cafe_id=$1 and status='completed' and timezone($2,created_at)::date>=timezone($2,now())::date-($3::int-1) group by day
+      select timezone($2,created_at)::date as service_date,sum(amount)::int revenue from payments
+      where cafe_id=$1 and status='completed' and timezone($2,created_at)::date>=timezone($2,now())::date-($3::int-1) group by service_date
     ), attendance as (
-      select timezone($2,created_at)::date day,count(*)::int orders from orders
-      where cafe_id=$1 and status not in ('cancelled','rejected') and timezone($2,created_at)::date>=timezone($2,now())::date-($3::int-1) group by day
-    ) select to_char(d.day,'YYYY-MM-DD') date,coalesce(s.revenue,0) revenue,coalesce(a.orders,0) orders
-      from dates d left join sales s on s.day=d.day left join attendance a on a.day=d.day order by d.day`, params),
+      select timezone($2,created_at)::date as service_date,count(*)::int orders from orders
+      where cafe_id=$1 and status not in ('cancelled','rejected') and timezone($2,created_at)::date>=timezone($2,now())::date-($3::int-1) group by service_date
+    ) select to_char(d.service_date,'YYYY-MM-DD') as date,coalesce(s.revenue,0) revenue,coalesce(a.orders,0) orders
+      from dates d left join sales s using (service_date) left join attendance a using (service_date) order by d.service_date`, params),
     db.query(`select i.name,sum(i.quantity)::int quantity,sum(i.quantity*i.unit_price)::int revenue
       from order_items i join orders o on (o.cafe_id,o.id)=(i.cafe_id,i.order_id)
       where o.cafe_id=$1 and o.status='completed' and timezone($2,o.created_at)::date>=timezone($2,now())::date-($3::int-1)
@@ -45,14 +45,18 @@ async function summary(cafe: Cafe, days: number) {
     one(db, `select
       (select coalesce(sum(amount),0)::int from expenses where cafe_id=$1 and timezone($2,spent_at)::date
       >=timezone($2,now())::date-($3::int-1)) expenses,
-      (select coalesce(sum((-tr.quantity)*v.unit_cost),0)::int from inventory_transactions tr
+      (select coalesce(sum((-tr.quantity)*coalesce(tr.unit_cost,v.unit_cost)),0)::int from inventory_transactions tr
       join inventory_items v on (v.cafe_id,v.id)=(tr.cafe_id,tr.inventory_item_id)
       where tr.cafe_id=$1 and tr.order_id is not null and tr.quantity<0 and timezone($2,tr.created_at)::date
       >=timezone($2,now())::date-($3::int-1)) ingredients,
       (select coalesce(sum(tax),0)::int from invoices where cafe_id=$1 and status='paid' and timezone($2,created_at)::date
       >=timezone($2,now())::date-($3::int-1)) tax,
       (select coalesce(sum(discount),0)::int from invoices where cafe_id=$1 and status='paid' and timezone($2,created_at)::date
-      >=timezone($2,now())::date-($3::int-1)) discounts`, params),
+      >=timezone($2,now())::date-($3::int-1)) discounts,
+      (select coalesce(sum(amount),0)::int from payment_refunds where cafe_id=$1 and status='completed' and timezone($2,completed_at)::date
+      >=timezone($2,now())::date-($3::int-1)) refunds,
+      (select coalesce(sum(amount),0)::int from manual_income where cafe_id=$1 and earned_at
+      >=timezone($2,now())::date-($3::int-1)) other_income`, params),
   ])
   return { metrics, revenueTrend: trend.rows, topItems: topItems.rows, paymentMethods: payments.rows, costs }
 }
@@ -177,6 +181,9 @@ const settingsSchema = z.object({
   pointsPerHundred: z.number().int().min(0).max(1000).optional(),
   pointValue: money.max(10000).optional(),
   partialPayments: z.boolean().optional(),
+  onlinePaymentProvider: z.enum(['disabled','razorpay','cashfree']).optional(),
+  takeawayEnabled: z.boolean().optional(),
+  deliveryEnabled: z.boolean().optional(),
   inventoryDeductionStage: z.enum(['accepted', 'preparing', 'ready']).optional(),
   reactivationEnabled: z.boolean().optional(),
   inactivityDays: z.number().int().min(1).max(730).optional(),
@@ -272,7 +279,9 @@ admin.patch('/staff/:id', async (req, res) => {
 admin.get('/payments', async (req, res) => {
   const staff = await getStaff(req, 'finance')
   const { limit: count, offset: start } = searchScope.parse(req.query)
-  const result = await db.query(`select p.id,p.amount,p.method,p.status,p.reference,p.created_at,i.number
+  const result = await db.query(`select p.id,p.amount,p.method,p.status,p.reference,p.created_at,i.number,
+    (select coalesce(sum(r.amount),0)::int from payment_refunds r where r.cafe_id=p.cafe_id and r.payment_id=p.id and r.status='completed') refunded,
+    (select coalesce(sum(r.amount),0)::int from payment_refunds r where r.cafe_id=p.cafe_id and r.payment_id=p.id and r.status='pending') pending_refunds
     from payments p left join invoices i on (p.cafe_id,p.invoice_id)=(i.cafe_id,i.id)
     where p.cafe_id=$1 order by p.created_at desc limit $2 offset $3`, [staff.cafeId, count, start])
   res.json(json(result.rows))

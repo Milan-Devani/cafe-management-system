@@ -8,6 +8,7 @@ import { mutate } from './events.js'
 import { fail, json, one, qrText, rateLimit, uuid } from './http.js'
 import { orderInput, placeOrder } from './operations.js'
 import { activeSession, getBill, getCafe, getPublicCafe, getQr, listOrderSql, listRequestsSql, publicCafe, type Customer, type Session, type Table } from './queries.js'
+import { canUseChannel, directChannel, fulfillmentInput, matchZone, postalCodeInput, slugInput } from './fulfillment-data.js'
 
 export const publicRoutes = Router()
 export const customerRoutes = Router()
@@ -38,6 +39,15 @@ publicRoutes.get('/table/validate', async (req, res) => {
   res.json(json({ table, session: await activeSession(db, table.cafe_id, table.id) || null }))
 })
 
+publicRoutes.get('/delivery-quote', rateLimit(40,60_000), async (req,res) => {
+  const { cafe: slug, postalCode } = z.object({ cafe: slugInput,postalCode: postalCodeInput }).parse(req.query)
+  const cafe = await getPublicCafe(slug)
+  if (!canUseChannel(cafe.settings,'delivery')) fail(409,'ORDER_CHANNEL_DISABLED','Delivery is unavailable.')
+  const zone = await matchZone(db,cafe.id,postalCode)
+  if (!zone) fail(422,'ZONE_UNAVAILABLE','This address is outside the delivery area.')
+  res.json(json({ name: zone.name, fee: zone.fee, minimumOrder: zone.minimum_order }))
+})
+
 customerRoutes.get('/orders', async (req, res) => {
   const guest = await getGuest(req)
   const session = await one<Session>(db, 'select * from table_sessions where cafe_id=$1 and id=$2', [guest.cafeId, guest.sessionId])
@@ -46,8 +56,12 @@ customerRoutes.get('/orders', async (req, res) => {
     const table = await getQr(db, qrText.parse(req.query.qr))
     if (table.cafe_id !== guest.cafeId || table.id !== session.table_id) fail(403, 'WRONG_TABLE', 'Verify at this table before viewing its orders.')
   }
-  const [cafe, table, profile, orders, requests, bill, types] = await Promise.all([
-    getCafe(db, guest.cafeId),
+  const activeCafe = await getCafe(db,guest.cafeId)
+  if (req.query.channel) {
+    const context = z.object({ channel: directChannel, cafe: slugInput }).parse(req.query)
+    if (activeCafe.slug !== context.cafe || session.channel !== context.channel) fail(403,'WRONG_CHANNEL','Verify for this café and ordering option.')
+  }
+  const [table, profile, orders, requests, bill, types, fulfillment] = await Promise.all([
     one<Table>(db, 'select id,number,name,zone,seats,status from cafe_tables where cafe_id=$1 and id=$2', [guest.cafeId, session.table_id]),
     one<Customer>(db, 'select * from customers where cafe_id=$1 and id=$2', [guest.cafeId, guest.id]),
     db.query(`${listOrderSql} and o.table_session_id=$2 and o.customer_id=$3 order by o.created_at desc limit 200`, [
@@ -58,17 +72,25 @@ customerRoutes.get('/orders', async (req, res) => {
     ]),
     getBill(db, guest.cafeId, guest.sessionId),
     serviceTypes(guest.cafeId),
+    one(db,`select channel,status,customer_address,postal_code,pickup_at,status_reason from fulfillments
+      where cafe_id=$1 and table_session_id=$2`, [guest.cafeId,guest.sessionId]),
   ])
-  res.json(json({ cafe: publicCafe(cafe), table, session, customer: profile ? safeCustomer(profile) : null,
-    orders: orders.rows, requests: requests.rows, bill, serviceTypes: types.rows }))
+  res.json(json({ cafe: publicCafe(activeCafe), table, session, customer: profile ? safeCustomer(profile) : null,
+    orders: orders.rows, requests: requests.rows, bill, serviceTypes: types.rows, fulfillment }))
 })
 
 customerRoutes.post('/orders', rateLimit(40, 60_000), async (req, res) => {
   const guest = await getGuest(req)
-  const input = orderInput.extend({ qr: qrText }).parse(req.body)
-  const table = await getQr(db, input.qr)
-  if (table.cafe_id !== guest.cafeId) fail(403, 'WRONG_TABLE', 'Verify at this table before ordering.')
-  const order = await placeOrder(guest.cafeId, table.id, guest.sessionId, guest.id, input)
+  const input = orderInput.extend({ qr: qrText.optional(), channel: directChannel.optional(), cafe: slugInput.optional(), fulfillment: fulfillmentInput.optional() })
+    .refine((data) => Boolean(data.qr) !== Boolean(data.channel && data.cafe),'Select a table, pickup or delivery.').parse(req.body)
+  const table = input.qr ? await getQr(db,input.qr) : undefined
+  if (table && table.cafe_id !== guest.cafeId) fail(403, 'WRONG_TABLE', 'Verify at this table before ordering.')
+  if (!table) {
+    const cafe = await getCafe(db,guest.cafeId)
+    const session = await one<Session>(db,'select * from table_sessions where cafe_id=$1 and id=$2',[guest.cafeId,guest.sessionId])
+    if (session?.channel !== input.channel || cafe.slug !== input.cafe) fail(403,'WRONG_CHANNEL','Verify for this café and ordering option.')
+  }
+  const order = await placeOrder(guest.cafeId, table?.id ?? null, guest.sessionId, guest.id, input,undefined,input.fulfillment)
   res.status(201).json(json(order))
 })
 
@@ -202,11 +224,13 @@ customerRoutes.get('/receipt', async (req, res) => {
       guest.cafeId, guest.sessionId, guest.id,
     ])
   if (!invoice) fail(409, 'PAYMENT_REQUIRED', 'Your receipt will be available after payment.')
-  const [cafe, entries] = await Promise.all([
+  const [cafe, entries, fees] = await Promise.all([
     getCafe(db, guest.cafeId),
     db.query<{ quantity: number; name: string; unit_price: number }>(`select i.name,i.quantity,i.unit_price from order_items i
       join orders o on (o.cafe_id,o.id)=(i.cafe_id,i.order_id) where o.cafe_id=$1 and o.table_session_id=$2 and o.status='completed'
       order by o.created_at,i.created_at`, [guest.cafeId, guest.sessionId]),
+    one<{ fees: number }>(db,`select coalesce(sum(fulfillment_fee),0)::int fees from orders
+      where cafe_id=$1 and table_session_id=$2 and status='completed'`,[guest.cafeId,guest.sessionId]),
   ])
   const amount = (value: number) => `${cafe.currency} ${(value / 100).toFixed(2)}`
   const doc = new PDFDocument({ layout: 'portrait', size: 'A5', margin: 32 })
@@ -222,6 +246,7 @@ customerRoutes.get('/receipt', async (req, res) => {
     doc.text(`${entry.quantity} × ${entry.name}`)
     doc.text(amount(entry.quantity * entry.unit_price), { align: 'right' }).moveDown(0.3)
   }
+  if (fees?.fees) doc.text(`Delivery fee ${amount(fees.fees)}`, { align: 'right' })
   doc.moveDown().text(`Subtotal ${amount(invoice.subtotal)}`, { align: 'right' })
   if (invoice.discount) doc.text(`Discount ${amount(invoice.discount)}`, { align: 'right' })
   if (invoice.tax) doc.text(`Tax ${amount(invoice.tax)}`, { align: 'right' })

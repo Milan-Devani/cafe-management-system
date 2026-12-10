@@ -74,7 +74,7 @@ function KitchenTicket({ order, lane, disabled, canServe, onChange, onOverlay }:
   onOverlay: (type: NonNullable<Overlay>['type']) => void
 }) {
   const isHistory = lane.value === 'history'
-  const mayAdvance = !isHistory && (lane.value !== 'ready' || canServe)
+  const mayAdvance = !isHistory && (lane.value !== 'ready' || (canServe && Boolean(order.tableName)))
   const mayEditItems = ['accepted', 'preparing', 'ready'].includes(order.status)
   const table = order.tableName || (order.tableNumber ? `Table ${order.tableNumber}` : statusText(order.source))
   const menu = [{ label: 'Print ticket', icon: <Printer size={15} />, action: () => onOverlay('print') }]

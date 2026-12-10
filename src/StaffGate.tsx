@@ -4,7 +4,7 @@ import { ArrowUpRight, Coffee } from 'lucide-react'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
-import { useAction, useRead, useSetStaffToken, useStaffToken } from './client'
+import { apiBase, useAction, useRead, useSetStaffToken, useStaffToken } from './client'
 import type { StaffSession } from './models'
 import { Button, Field, Spinner } from './ui'
 
@@ -41,6 +41,8 @@ export function StaffGate({ portal, children }: { portal: 'owner' | 'kitchen'; c
 
   const logout = () => {
     sessionStorage.setItem('service-signed-out', '1')
+    void fetch(`${apiBase}/auth/logout`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, keepalive: true })
+      .catch(() => undefined)
     saveToken('')
   }
   if (session.data) {

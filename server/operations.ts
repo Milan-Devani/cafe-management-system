@@ -4,6 +4,7 @@ import { audit, mutate } from './events.js'
 import { fail, idempotencyKey, money, one, reference, uuid } from './http.js'
 import { getBill, getCafe, listOrderSql, type Customer, type MenuItem, type Session, type Table } from './queries.js'
 import type { Staff } from './auth.js'
+import { canUseChannel, prepareFulfillment, type FulfillmentInput } from './fulfillment-data.js'
 
 export const orderInput = z.object({
   idempotencyKey,
@@ -43,10 +44,15 @@ interface Order {
   status: string
 }
 
-async function lockSession(tx: QueryRunner, cafeId: string, sessionId: string) {
+export async function lockSession(tx: QueryRunner, cafeId: string, sessionId: string) {
   const session = await one<Session>(tx, 'select * from table_sessions where cafe_id=$1 and id=$2 for no key update', [cafeId, sessionId])
   if (!session) fail(404, 'SESSION_NOT_FOUND', 'This dining session could not be found.')
   return session
+}
+
+export async function activeCheckout(tx: QueryRunner, cafeId: string, sessionId: string) {
+  return one<{ id: string; provider: 'razorpay' | 'cashfree'; amount: number }>(tx, `select id,provider,amount from payment_intents
+    where cafe_id=$1 and table_session_id=$2 and status in ('creating','open')`, [cafeId, sessionId])
 }
 
 async function notice(tx: QueryRunner, cafeId: string, title: string, message: string, type: string) {
@@ -54,7 +60,8 @@ async function notice(tx: QueryRunner, cafeId: string, title: string, message: s
 }
 
 export async function placeOrder(
-  cafeId: string, tableId: string, sessionId: string, customerId: string | null, input: OrderInput, staff?: Staff,
+  cafeId: string, tableId: string | null, sessionId: string, customerId: string | null, input: OrderInput, staff?: Staff,
+  fulfillment?: FulfillmentInput,
 ) {
   return mutate(cafeId, async (tx, emit) => {
     const session = await lockSession(tx, cafeId, sessionId)
@@ -66,9 +73,14 @@ export async function placeOrder(
       return one(tx, `${listOrderSql} and o.id=$2`, [cafeId, previous.id])
     }
     if (session.status !== 'active') fail(409, 'TABLE_NOT_SEATED', 'This dining session is closed.')
+    if (await activeCheckout(tx, cafeId, session.id)) fail(409, 'CHECKOUT_ACTIVE', 'An online checkout is open for this bill.')
     const bill = await getBill(tx, cafeId, session.id)
     if (bill.status !== 'unpaid') fail(409, 'BILL_LOCKED', 'Payment has started for this session. Ask your server to open a new tab.')
     const cafe = await getCafe(tx, cafeId)
+    if (session.channel !== 'dine_in' && bill.order_count) fail(409,'ORDER_ALREADY_PLACED','This pickup or delivery already has an order.')
+    if ((session.channel === 'takeaway' || session.channel === 'delivery') && !canUseChannel(cafe.settings,session.channel)) {
+      fail(409,'ORDER_CHANNEL_DISABLED','This ordering option is unavailable.')
+    }
     const available = (await tx.query<MenuItem>(`select m.id,m.name,m.price,m.available,m.variants,m.addons,m.prep_minutes
       from menu_items m join menu_categories c on (c.cafe_id,c.id)=(m.cafe_id,m.category_id)
       where m.cafe_id=$1 and m.id=any($2::uuid[]) and m.available and c.active`, [cafeId, input.items.map((entry) => entry.itemId)])).rows
@@ -109,7 +121,9 @@ export async function placeOrder(
         prep: item.prep_minutes, customizations: { variant, addons: addOns, complimentary: Boolean(entry.rewardId) },
       })
     }
-    const subtotal = lines.reduce((sum, item) => sum + item.price * item.quantity, 0)
+    const foodSubtotal = lines.reduce((sum, item) => sum + item.price * item.quantity, 0)
+    const fee = await prepareFulfillment(tx,cafeId,session.id,session.channel,fulfillment,foodSubtotal)
+    const subtotal = foodSubtotal + fee
     if (subtotal > 100_000_000) fail(400, 'ORDER_LIMIT', 'This order exceeds the maximum amount. Place smaller orders.')
     let discount = 0
     if (input.redeemPoints) {
@@ -118,15 +132,15 @@ export async function placeOrder(
         fail(409, 'POINTS_UNAVAILABLE', 'You do not have enough points for this redemption.')
       }
       discount = input.redeemPoints * rate
-      if (discount > subtotal) fail(400, 'REDEMPTION_LIMIT', 'Redeem fewer points for this order.')
+      if (discount > foodSubtotal) fail(400, 'REDEMPTION_LIMIT', 'Redeem fewer points for this order.')
     }
     const tax = Math.round((subtotal - discount) * cafe.tax_bps / 10_000)
     const total = subtotal - discount + tax
     const order = await one<Order>(tx, `insert into orders
-      (cafe_id,table_id,table_session_id,customer_id,number,source,subtotal,tax,discount,total,notes,idempotency_key,estimate_minutes)
-      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning id,table_session_id,customer_id,status`, [
-      cafeId, session.table_id, session.id, customerId, reference('EO'), staff ? 'pos' : 'dine_in', subtotal, tax,
-      discount, total, input.notes || '', input.idempotencyKey, Math.max(...lines.map((line) => line.prep)),
+      (cafe_id,table_id,table_session_id,customer_id,number,source,subtotal,tax,discount,total,notes,idempotency_key,estimate_minutes,fulfillment_fee)
+      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) returning id,table_session_id,customer_id,status`, [
+      cafeId, session.table_id, session.id, customerId, reference('EO'), session.channel === 'dine_in' && staff ? 'pos' : session.channel, subtotal, tax,
+      discount, total, input.notes || '', input.idempotencyKey, Math.max(...lines.map((line) => line.prep)), fee,
     ])
     if (!order) fail(500, 'ORDER_FAILED', 'We couldn’t place this order. Please try again.')
     for (const line of lines) {
@@ -183,6 +197,13 @@ export async function updateOrder(staff: Staff, orderId: string, input: KitchenI
     if (!order) fail(404, 'ORDER_NOT_FOUND', 'This order could not be found.')
     const next = input.status !== order.status ? input.status : undefined
     if (next && !transitions[order.status]?.includes(next)) fail(409, 'STATUS_CONFLICT', 'This order has already moved to another step.')
+    if (next === 'served' && await one(tx,"select id from table_sessions where cafe_id=$1 and id=$2 and channel<>'dine_in'",[staff.cafeId,order.table_session_id])) {
+      fail(409,'FULFILLMENT_REQUIRED','Use the fulfillment view to complete pickup or delivery.')
+    }
+    if (next && ['rejected','cancelled'].includes(next) && order.table_session_id) {
+      await tx.query("update fulfillments set status='cancelled',status_reason=$3,updated_at=now() where cafe_id=$1 and table_session_id=$2 and status='queued'",
+        [staff.cafeId,order.table_session_id,input.reason || 'Order cancelled'])
+    }
     if (next === 'rejected' && !input.reason) fail(400, 'REASON_REQUIRED', 'Enter a reason before rejecting this order.')
     if (input.itemId) {
       if (!['accepted', 'preparing', 'ready'].includes(order.status)) fail(409, 'ITEM_STATUS_CONFLICT', 'Start this ticket before updating individual items.')
@@ -229,7 +250,8 @@ export async function updateOrder(staff: Staff, orderId: string, input: KitchenI
   })
 }
 
-export async function recordPayment(staff: Staff, sessionId: string, input: PaymentInput) {
+type OnlinePayment = { id: string; provider: 'razorpay' | 'cashfree'; amount: number; paymentId: string; orderId?: string }
+export async function recordPayment(staff: Staff | { cafeId: string; id?: undefined }, sessionId: string, input: PaymentInput, online?: OnlinePayment) {
   return mutate(staff.cafeId, async (tx, emit) => {
     const session = await lockSession(tx, staff.cafeId, sessionId)
     const previous = await one<{ table_session_id: string }>(tx, 'select * from payments where cafe_id=$1 and idempotency_key=$2', [
@@ -240,13 +262,19 @@ export async function recordPayment(staff: Staff, sessionId: string, input: Paym
       return { payment: previous, bill: await getBill(tx, staff.cafeId, session.id) }
     }
     if (session.status !== 'active') fail(409, 'SESSION_CLOSED', 'This session is closed.')
+    const checkout = await activeCheckout(tx, staff.cafeId, sessionId)
+    if (online && (!checkout || checkout.id !== online.id || checkout.amount !== online.amount || checkout.provider !== online.provider)) {
+      fail(409, 'CHECKOUT_CHANGED', 'This online checkout no longer matches the bill.')
+    }
+    if (!online && checkout) fail(409, 'CHECKOUT_ACTIVE', 'Reconcile the open online checkout before collecting at the counter.')
     const bill = await getBill(tx, staff.cafeId, session.id)
     if (!bill.order_count || bill.status === 'paid') fail(409, 'NO_AMOUNT_DUE', 'There is no unpaid bill for this table.')
     const pending = await one(tx, `select id from orders where cafe_id=$1 and table_session_id=$2 and status in ('new','accepted','preparing','ready') limit 1`, [
       staff.cafeId, session.id,
     ])
     if (pending) fail(409, 'ORDER_NOT_SERVED', 'Mark all finished tickets as served before recording payment.')
-    const amount = input.amount ?? bill.due
+    const amount = online?.amount ?? input.amount ?? bill.due
+    const method = online?.provider ?? input.method
     if (amount > bill.due || (amount === 0 && bill.due > 0)) fail(400, 'INVALID_AMOUNT', 'Enter an amount within the balance due.')
     const cafe = await getCafe(tx, staff.cafeId)
     if (amount < bill.due && cafe.settings.partialPayments === false) fail(409, 'PARTIAL_DISABLED', 'This café requires the full remaining payment.')
@@ -257,7 +285,7 @@ export async function recordPayment(staff: Staff, sessionId: string, input: Paym
     ])
     const payment = await one(tx, `insert into payments (cafe_id,table_session_id,invoice_id,amount,method,status,reference,idempotency_key)
       values ($1,$2,$3,$4,$5,'completed',$6,$7) returning *`, [
-      staff.cafeId, session.id, invoice!.id, amount, input.method, input.reference || null, input.idempotencyKey,
+      staff.cafeId, session.id, invoice!.id, amount, method, online?.paymentId || input.reference || null, input.idempotencyKey,
     ])
     if (fullyPaid) {
       const visits = (await tx.query<{ customer_id: string }>(`update customer_visits v set completed_at=now()
@@ -267,7 +295,7 @@ export async function recordPayment(staff: Staff, sessionId: string, input: Paym
         returning customer_id`, [staff.cafeId, session.id])).rows.sort((a, b) => a.customer_id.localeCompare(b.customer_id))
       const pointsPerHundred = typeof cafe.settings.pointsPerHundred === 'number' ? cafe.settings.pointsPerHundred : 10
       for (const visit of visits) {
-        const spend = await one<{ subtotal: number }>(tx, `select coalesce(sum(subtotal-discount),0)::int subtotal from orders
+        const spend = await one<{ subtotal: number }>(tx, `select coalesce(sum(subtotal-discount-fulfillment_fee),0)::int subtotal from orders
           where cafe_id=$1 and table_session_id=$2 and customer_id=$3 and status='served'`, [staff.cafeId, session.id, visit.customer_id])
         const points = cafe.settings.loyaltyEnabled === false ? 0 : Math.floor((spend?.subtotal || 0) * pointsPerHundred / 10_000)
         await tx.query('update customers set visits=visits+1,last_visit_at=now(),points=points+$3 where cafe_id=$1 and id=$2', [
@@ -284,8 +312,10 @@ export async function recordPayment(staff: Staff, sessionId: string, input: Paym
       await tx.query(`update orders set status='completed',updated_at=now() where cafe_id=$1 and table_session_id=$2 and status='served'`, [
         staff.cafeId, session.id,
       ])
+      if (session.channel !== 'dine_in') await tx.query("update table_sessions set status='closed',closed_at=now() where cafe_id=$1 and id=$2",[staff.cafeId,session.id])
     }
-    await audit(tx, staff, 'payment.recorded', invoice!.id, { amount, method: input.method })
+    if (online) await tx.query("update payment_intents set status='paid',provider_order_id=$3 where cafe_id=$1 and id=$2", [staff.cafeId, online.id, online.orderId ?? null])
+    if (staff.id) await audit(tx, { cafeId: staff.cafeId, id: staff.id }, 'payment.recorded', invoice!.id, { amount, method })
     await notice(tx, staff.cafeId, 'Payment received', fullyPaid ? 'The table bill is paid.' : 'A partial table payment was recorded.', 'payment.completed')
     await emit('payment.completed', invoice!.id, session.id)
     return { payment, bill: await getBill(tx, staff.cafeId, session.id) }

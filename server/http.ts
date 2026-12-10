@@ -103,6 +103,10 @@ export const sendError: ErrorRequestHandler = (error, req, res, next) => {
     res.status(400).json({ error: { code: 'INVALID_JSON', message: 'The request data could not be read.' }, requestId: res.locals.requestId })
     return
   }
+  if (error?.status === 413) {
+    res.status(413).json({ error: { code: 'UPLOAD_TOO_LARGE', message: 'This file is too large.' }, requestId: res.locals.requestId })
+    return
+  }
   console.error(JSON.stringify({ level: 'error', requestId: res.locals.requestId, method: req.method,
     route: req.route?.path, code: error?.code, name: error?.name, stack: error?.stack?.split('\n').slice(1, 5) }))
   res.status(500).json({ error: { code: 'SERVER_ERROR', message: 'Something went wrong. Please try again.' }, requestId: res.locals.requestId })

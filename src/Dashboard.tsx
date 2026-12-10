@@ -26,9 +26,10 @@ export function Dashboard({ cafe }: { cafe: Cafe }) {
   const data = report.data
   const currency = cafe.currency
   const venueDate = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: cafe.timezone })
+  const today = data?.revenueTrend.at(-1)
   const metrics = data ? [
-    { label: 'Sales today', value: money(data.metrics.revenue, currency), detail: 'Confirmed payments', icon: Wallet, color: 'green' },
-    { label: 'Orders today', value: data.metrics.orders, detail: `${data.metrics.unpaidOrders} awaiting payment`, icon: ShoppingBag, color: 'amber' },
+    { label: 'Sales today', value: money(today?.revenue, currency), detail: 'Confirmed payments', icon: Wallet, color: 'green' },
+    { label: 'Orders today', value: today?.orders ?? 0, detail: `${data.metrics.unpaidOrders} awaiting payment`, icon: ShoppingBag, color: 'amber' },
     { label: 'Occupied tables', value: `${data.metrics.activeTables} / ${data.tables.length}`, detail: `${data.tables.filter((table) => table.status === 'available').length} available to seat`, icon: LayoutGrid, color: '' },
     { label: 'Customers', value: data.metrics.customers, detail: 'Verified customer profiles', icon: UserRound, color: 'blue' },
   ] : []

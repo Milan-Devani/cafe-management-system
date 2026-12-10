@@ -106,14 +106,14 @@ function useSaveToken(kind: 'staff' | 'customer') {
 export const useSetStaffToken = () => useSaveToken('staff')
 export const useSetCustomerToken = () => useSaveToken('customer')
 
-export function useLive(audience: 'staff' | 'customer', qr?: string) {
+export function useLive(audience: 'staff' | 'customer', qr?: string, cafe?: string) {
   const dispatch = useDispatch<typeof store.dispatch>()
   const staff = useStaffToken()
   const customer = useCustomerToken()
   const token = audience === 'staff' ? staff : customer
   useEffect(() => {
-    if (!token && !qr) return
-    const socket = io(import.meta.env.VITE_API_ORIGIN || undefined, { auth: { token, qr, audience } })
+    if (!token && audience === 'staff') return
+    const socket = io(import.meta.env.VITE_API_ORIGIN || undefined, { auth: { token, qr, cafe, audience } })
     const refresh = () => dispatch(api.util.invalidateTags(['Live']))
     socket.on('connect', refresh)
     socket.on('change', refresh)
@@ -122,7 +122,7 @@ export function useLive(audience: 'staff' | 'customer', qr?: string) {
       socket.disconnect()
       window.removeEventListener('online', refresh)
     }
-  }, [token, qr, audience, dispatch])
+  }, [token, qr, cafe, audience, dispatch])
 }
 
 export function money(amount: number | string | undefined, currency = 'INR') {

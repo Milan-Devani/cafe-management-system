@@ -37,6 +37,8 @@ const tables = z.object({
 const inventory = z.object({ name, unit: z.string().trim().min(1).max(40), stock: quantity.default(0),
   minimumStock: quantity.default(0), unitCost: money.default(0) })
 const expense = z.object({ category: name, description: detail.default(''), amount: money.positive(), spentAt: z.iso.date().optional() })
+const income = z.object({ category: name, description: detail, amount: money.positive(),
+  method:z.enum(['cash','upi','card','bank_transfer']),earnedAt:z.iso.date() })
 const recipes = z.object({ menuItemId: uuid, inventoryItemId: uuid, quantity: quantity.positive() })
 const requestType = z.object({ name, icon: z.string().trim().max(40).default('bell'), sortOrder: z.number().int().min(0).max(1000).default(0),
   active: z.boolean().default(true) })
@@ -79,6 +81,8 @@ const collections: Record<string, Collection> = {
     minimumStock: 'minimum_stock', unitCost: 'unit_cost' }, sort: 'name', read: 'inventoryRead', write: 'inventoryWrite', search: ['name'] },
   expenses: { table: 'expenses', schema: expense, columns: { category: 'category', description: 'description', amount: 'amount', spentAt: 'spent_at' },
     sort: 'spent_at desc', read: 'finance', write: 'finance', search: ['category', 'description'] },
+  income: { table: 'manual_income', schema: income, columns: { category:'category',description:'description',amount:'amount',
+    method:'method',earnedAt:'earned_at' },sort:'earned_at desc,created_at desc',read:'finance',write:'finance',search:['category','description'] },
   recipes: { table: 'recipes', schema: recipes, columns: { menuItemId: 'menu_item_id', inventoryItemId: 'inventory_item_id', quantity: 'quantity' },
     sort: 'created_at desc', read: 'inventoryRead', write: 'inventoryWrite' },
   'request-types': { table: 'service_request_types', schema: requestType,

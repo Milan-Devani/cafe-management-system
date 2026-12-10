@@ -1,26 +1,28 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import {
   ArrowLeftRight, ArrowUpRight, Bell, CalendarDays, ChartNoAxesCombined, ChevronDown, ChevronRight, ClipboardList,
   Coffee, CookingPot, DoorOpen, LayoutDashboard, LayoutGrid, LogOut, Menu, PackageOpen, Search as SearchIcon,
-  Settings, ShoppingBag, SquareMenu, UsersRound, Wallet, type LucideIcon,
+  Plug, Receipt, Settings, SquareMenu, Truck, UsersRound, Wallet, type LucideIcon,
 } from 'lucide-react'
-import { useLive, useRead } from './client'
+import { errorText, useAction, useLive, useRead } from './client'
 import { Dashboard } from './Dashboard'
-import { OwnerModule } from './OwnerModule'
 import { StaffGate } from './StaffGate'
-import { type DashboardData, type StaffSession, orderNumber } from './models'
+import { type StaffSession, dateLabel } from './models'
 import { ActionMenu, Button, Dialog, Empty, Search, statusText } from './ui'
+
+const OwnerModule = lazy(() => import('./OwnerModule').then((module) => ({default:module.OwnerModule})))
 
 const groups: { label: string; items: { label: string; path: string; icon: LucideIcon; roles?: string[] }[] }[] = [
   { label: 'Overview', items: [
     { label: 'Dashboard', path: '/owner', icon: LayoutDashboard },
   ] },
   { label: 'Café operations', items: [
-    { label: 'Live orders', path: '/owner/orders', icon: ClipboardList, roles: ['waiter', 'cashier', 'delivery'] },
+    { label: 'Live orders', path: '/owner/orders', icon: ClipboardList, roles: ['waiter', 'cashier'] },
     { label: 'Tables & QR', path: '/owner/tables', icon: LayoutGrid, roles: ['waiter', 'cashier'] },
     { label: 'Service requests', path: '/owner/requests', icon: Bell, roles: ['waiter'] },
-    { label: 'Kitchen display', path: '/kitchen', icon: CookingPot, roles: ['waiter', 'cashier'] },
+    { label: 'Pickup & delivery', path: '/owner/fulfillment', icon: Truck, roles: ['delivery','waiter','cashier'] },
+    { label: 'Kitchen display', path: '/kitchen', icon: CookingPot },
   ] },
   { label: 'Menu & inventory', items: [
     { label: 'Menu management', path: '/owner/menu', icon: SquareMenu },
@@ -31,13 +33,24 @@ const groups: { label: string; items: { label: string; path: string; icon: Lucid
     { label: 'Reservations', path: '/owner/reservations', icon: CalendarDays, roles: ['waiter'] },
   ] },
   { label: 'Finance & reports', items: [
-    { label: 'Billing & expenses', path: '/owner/expenses', icon: Wallet, roles: ['cashier', 'accountant', 'accounting'] },
+    { label: 'Billing & expenses', path: '/owner/expenses', icon: Wallet, roles: ['accountant'] },
+    { label: 'Cash register', path: '/owner/cash-register', icon: Receipt, roles: ['cashier'] },
     { label: 'Reports', path: '/owner/reports', icon: ChartNoAxesCombined, roles: ['accountant', 'accounting'] },
   ] },
   { label: 'Administration', items: [
+    { label: 'Integrations', path: '/owner/integrations', icon: Plug },
     { label: 'Settings', path: '/owner/settings', icon: Settings },
   ] },
 ]
+type Notice = { id:string; title:string; message:string; type:string; createdAt:string; readAt?:string|null }
+function noticePath(notice:Notice) {
+  if (notice.type.startsWith('service.')) return '/owner/requests'
+  if (notice.type.startsWith('inventory.')) return '/owner/inventory'
+  if (notice.type.startsWith('payment.')) return '/owner/expenses'
+  if (notice.type.startsWith('order.')) return '/owner/orders'
+  if (notice.type.startsWith('customer.')) return '/owner/customers'
+  return null
+}
 
 export default function Owner() {
   return <StaffGate portal="owner">{(session, logout) => <Workspace session={session} logout={logout} />}</StaffGate>
@@ -50,15 +63,23 @@ function Workspace({ session, logout }: { session: StaffSession; logout: () => v
   const [sideOpen, setSideOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [showNotices, setShowNotices] = useState(false)
+  const [noticeFilter,setNoticeFilter] = useState('all')
+  const [noticeError,setNoticeError] = useState('')
+  const [noticeAction,{isLoading: changingNotice}] = useAction()
   const [filter, setFilter] = useState('')
   const canManage = ['owner', 'manager', 'admin'].includes(session.user.role)
   const nav = groups.map((group) => ({ ...group, items: group.items.filter((item) => canManage || item.roles?.includes(session.user.role)) }))
   const links = nav.flatMap((group) => group.items)
   const section = links.find((item) => item.path === location.pathname)?.label ?? 'Workspace'
-  const statusData = useRead<DashboardData>(canManage ? '/owner/dashboard?days=7' : null)
-  const requests = statusData.data?.requests.filter((item) => ['requested','acknowledged','in_progress'].includes(item.status)) ?? []
-  const orders = statusData.data?.orders.filter((item) => ['new','ready'].includes(item.status)) ?? []
-  const notifications = requests.length + orders.length
+  const canReadNotices = canManage || ['waiter','cashier'].includes(session.user.role)
+  const feed = useRead<Notice[]>(canReadNotices ? '/owner/notifications?limit=75' : null)
+  const notifications = feed.data?.filter((entry) => !entry.readAt).length ?? 0
+  const visibleNotices = (feed.data ?? []).filter((entry) => noticeFilter==='all' || !entry.readAt)
+  async function readNotice(id?:string) {
+    setNoticeError('')
+    try { await noticeAction({ path:id ? `/owner/notifications/${id}` : '/owner/notifications/read-all', method:id ? 'PATCH' : 'POST' }) }
+    catch (error) { setNoticeError(errorText(error)) }
+  }
   const initials = (session.user.name || session.user.email).split(/[ @]+/).filter(Boolean).slice(0,2).map((part) => part[0].toUpperCase()).join('')
   const openSearch = () => {
     setFilter('')
@@ -108,16 +129,16 @@ function Workspace({ session, logout }: { session: StaffSession; logout: () => v
         </div>
         <div className="topbar-actions">
           <Button variant="secondary" size="sm" className="search-trigger" onClick={openSearch} aria-label="Search workspace"><SearchIcon size={15} /><span className="search-label">Search</span><kbd className="keyboard">Ctrl K</kbd></Button>
-          <Button variant="ghost" size="icon" aria-label={`Notifications, ${notifications} active`} className="notification-button" onClick={() => setShowNotices(true)}>
+          {canReadNotices && <Button variant="ghost" size="icon" aria-label={`Notifications, ${notifications} unread`} className="notification-button" onClick={() => setShowNotices(true)}>
             <Bell size={18} />{notifications > 0 && <span className="notification-count">{notifications}</span>}
-          </Button>
+          </Button>}
         </div>
       </header>
       <main className="shell-content" id="main-content">
-        <Routes>
+        <Suspense fallback={<div className="skeleton" role="status" aria-label="Loading module" />}><Routes>
           <Route index element={canManage ? <Dashboard cafe={session.cafe} /> : links[0] ? <OwnerModule module={links[0].path.split('/').at(-1)!} session={session} /> : <Empty title="No tools assigned">Ask your manager to check your account permissions.</Empty>} />
           <Route path=":module" element={<OwnerModule session={session} />} />
-        </Routes>
+        </Routes></Suspense>
       </main>
     </div>
     <Dialog open={searchOpen} onOpenChange={setSearchOpen} title="Find a tool">
@@ -128,10 +149,24 @@ function Workspace({ session, logout }: { session: StaffSession; logout: () => v
       </div>
     </Dialog>
     <Dialog open={showNotices} onOpenChange={setShowNotices} title="Service notifications">
-      {notifications ? <div className="notice-list">
-        {requests.map((request) => <button key={request.id} className="notice" onClick={() => { navigate('/owner/requests'); setShowNotices(false) }}><Bell size={17} /><div><strong>{request.type}</strong><small>{request.tableName}</small></div><ChevronRight size={15} /></button>)}
-        {orders.map((order) => <button key={order.id} className="notice" onClick={() => { navigate('/owner/orders'); setShowNotices(false) }}><ShoppingBag size={17} /><div><strong>{statusText(order.status)} {orderNumber(order.number)}</strong><small>{order.tableName || statusText(order.source)}</small></div><ChevronRight size={15} /></button>)}
-      </div> : <Empty title="You’re caught up">New orders and table requests will appear here.</Empty>}
+      <div className="module-toolbar">
+        <div className="inline-actions"><Button variant={noticeFilter==='all' ? 'primary' : 'secondary'} size="sm" onClick={() => setNoticeFilter('all')}>All</Button>
+          <Button variant={noticeFilter==='unread' ? 'primary' : 'secondary'} size="sm" onClick={() => setNoticeFilter('unread')}>Unread</Button></div>
+        <Button size="sm" variant="secondary" disabled={!notifications || changingNotice} onClick={() => void readNotice()}>Mark all as read</Button>
+      </div>
+      {(noticeError || feed.isError) && <p className="form-error" role="alert">{noticeError || errorText(feed.error)}</p>}
+      {visibleNotices.length ? <div className="notice-list">
+        {visibleNotices.map((entry) => {
+          const path=noticePath(entry)
+          return <article className="notice" key={entry.id}><Bell size={17}/><div>
+            <strong>{entry.title}</strong><small>{entry.message}</small><br/><small>{dateLabel(entry.createdAt)}</small>
+            <div className="inline-actions">
+              {!entry.readAt && <Button size="sm" variant="ghost" disabled={changingNotice} onClick={() => void readNotice(entry.id)}>Mark read</Button>}
+              {path && links.some((link) => link.path===path) && <Button size="sm" variant="ghost" onClick={() => { void readNotice(entry.id);navigate(path);setShowNotices(false) }}>Open</Button>}
+            </div>
+          </div></article>
+        })}
+      </div> : <Empty title={feed.isFetching ? 'Loading notifications' : 'You’re caught up'}/>}
     </Dialog>
   </div>
 }

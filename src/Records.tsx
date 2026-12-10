@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Coffee, Download, Ellipsis, Plus, Trash2 } from 'lucide-react'
-import { errorText, money, useAction, useRead } from './client'
+import { apiBase, errorText, money, useAction, useRead, useStaffToken } from './client'
 import { dateLabel, timeLabel, type Cafe } from './models'
 import { ActionMenu, Button, Dialog, Empty, Field, Search, Select, Spinner, Status } from './ui'
 
@@ -77,6 +77,26 @@ function Editor({ config, row, edit, saving, error, onClose, onSave }: {
   const fields = config.fields.filter((field) => !(edit && field.createOnly) && !(!edit && field.editOnly))
   const [values, setValues] = useState<Record<string, unknown>>(() => Object.fromEntries(fields.map((field) => [field.key, row?.[field.key] ?? field.initial])))
   const set = (key: string, value: unknown) => setValues((old) => ({ ...old, [key]: value }))
+  const staffToken = useStaffToken()
+  const [uploading, setUploading] = useState(false)
+  const [uploadError, setUploadError] = useState('')
+  const health = useRead<{ demo: boolean }>('/health', 'public')
+  async function upload(file?: File) {
+    if (!file) return
+    setUploading(true)
+    setUploadError('')
+    try {
+      if (file.size > 5 * 1024 * 1024) throw new Error('Choose a photo under 5 MB.')
+      const result = await fetch(`${apiBase}/owner/menu-image`, {
+        method: 'POST', headers: { Authorization: `Bearer ${staffToken}`, 'Content-Type': file.type }, body: file,
+      })
+      const response = await result.json()
+      if (!result.ok) throw new Error(errorText(response))
+      set('imageUrl', response.imageUrl)
+    } catch (failure) {
+      setUploadError(errorText(failure))
+    } finally { setUploading(false) }
+  }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
@@ -105,6 +125,11 @@ function Editor({ config, row, edit, saving, error, onClose, onSave }: {
         if (field.kind === 'boolean') return <label className="check-line" key={field.key}><input type="checkbox" name={field.key} defaultChecked={!!value} /> {field.label}</label>
         if (field.kind === 'select') return <Field label={field.label} key={field.key}><Select value={String(value || '')} ariaLabel={field.label} onValueChange={(next) => set(field.key, next)} options={(field.options ?? []).map(([id,label]) => ({ value: id, label }))} /></Field>
         if (field.kind === 'textarea') return <Field label={field.label} key={field.key}><textarea name={field.key} defaultValue={String(value ?? '')} required={field.required} /></Field>
+        if (field.key === 'imageUrl') return <div className="form-stack" key={field.key}>
+          <Field label={field.label}><input name={field.key} value={String(value ?? '')} onChange={(event) => set(field.key, event.target.value)} /></Field>
+          {health.data?.demo === false && <Field label={uploading ? 'Uploading photo…' : 'Upload photo'}><input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploading} onChange={(event) => void upload(event.target.files?.[0])} /></Field>}
+          {uploadError && <p className="form-error" role="alert">{uploadError}</p>}
+        </div>
         const numeric = field.kind === 'money' || field.kind === 'number'
         const defaults = field.kind === 'money' && value != null ? Number(value) / 100 : field.kind === 'datetime' ? dateTimeInput(value) : field.kind === 'date' ? String(value ?? '').slice(0,10) : Array.isArray(value) ? value.join(', ') : String(value ?? '')
         return <Field label={field.label} key={field.key}><input name={field.key} type={numeric ? 'number' : field.kind === 'datetime' ? 'datetime-local' : field.kind === 'url' || field.kind === 'list' ? 'text' : field.kind || 'text'} defaultValue={defaults}
@@ -112,7 +137,7 @@ function Editor({ config, row, edit, saving, error, onClose, onSave }: {
       })}
     </div>
     {error && <div className="message-box" role="alert">{error}</div>}
-    <div className="dialog-actions"><Button variant="secondary" onClick={onClose}>Cancel</Button><Button type="submit" disabled={saving || fields.some((field) => field.kind === 'select' && field.required && !values[field.key])}>{saving ? <Spinner /> : 'Save'}</Button></div>
+    <div className="dialog-actions"><Button variant="secondary" onClick={onClose}>Cancel</Button><Button type="submit" disabled={saving || uploading || fields.some((field) => field.kind === 'select' && field.required && !values[field.key])}>{saving ? <Spinner /> : 'Save'}</Button></div>
   </form>
 }
 

@@ -4,6 +4,7 @@ import { authenticateToken, type Principal } from './auth.js'
 import { frontendUrl, serviceClient } from './config.js'
 import { db, type QueryRunner } from './data.js'
 import { one } from './http.js'
+import { getPublicCafe, getQr } from './queries.js'
 
 interface Change {
   id: string
@@ -31,6 +32,9 @@ function publish(change: Change) {
   const payload = { topic: change.topic }
   io?.to(`staff:${change.cafe_id}`).emit('change', payload)
   if (change.table_session_id) io?.to(`dining:${change.cafe_id}:${change.table_session_id}`).emit('change', payload)
+  if (/^(menu|categories|tables|table|request-types)\.|^cafe\.settings\./.test(change.topic)) {
+    io?.to(`menu:${change.cafe_id}`).emit('change', { topic: 'menu.refresh' })
+  }
 }
 
 export async function mutate<Result>(cafeId: string, work: (runner: QueryRunner, signal: Signal) => Promise<Result>) {
@@ -59,18 +63,28 @@ export function attachEvents(server: HttpServer) {
     try {
       const credential: unknown = socket.handshake.auth.token
       const principal = typeof credential === 'string' ? await authenticateToken(credential) : undefined
-      if (!principal) return next(new Error('Sign in to receive live updates.'))
-      socket.data.principal = principal
+      if (principal) socket.data.principal = principal
+      else if (socket.handshake.auth.audience === 'customer') {
+        const { qr, cafe } = socket.handshake.auth
+        socket.data.cafe = typeof qr === 'string' && qr.length <= 128
+          ? (await getQr(db, qr)).cafe_id
+          : (await getPublicCafe(typeof cafe === 'string' ? cafe.slice(0,100) : undefined)).id
+      } else return next(new Error('Sign in to receive live updates.'))
       next()
     } catch {
       next(new Error('Unable to authorize live updates.'))
     }
   })
   io.on('connection', (socket) => {
-    const principal = socket.data.principal as Principal
+    const principal = socket.data.principal as Principal | undefined
+    if (!principal) {
+      void socket.join(`menu:${socket.data.cafe}`)
+      return
+    }
     void socket.join(`credential:${principal.tokenHash}`)
     void socket.join(principal.kind === 'staff'
       ? `staff:${principal.cafeId}` : `dining:${principal.cafeId}:${principal.sessionId}`)
+    if (principal.kind === 'guest') void socket.join(`menu:${principal.cafeId}`)
     const check = setInterval(async () => {
       try {
         const current = await authenticateToken(socket.handshake.auth.token)

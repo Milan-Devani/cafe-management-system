@@ -47,7 +47,7 @@ export function Dialog({ open, onOpenChange, title, description, children, class
   return <PrimitiveDialog.Root open={open} onOpenChange={onOpenChange}>
     <PrimitiveDialog.Portal>
       <PrimitiveDialog.Overlay className="dialog-overlay" />
-      <PrimitiveDialog.Content className={`dialog-content ${className}`} aria-describedby={description ? undefined : undefined}>
+      <PrimitiveDialog.Content className={`dialog-content ${className}`} {...(!description ? { 'aria-describedby': undefined } : {})}>
         <div className="dialog-head">
           <PrimitiveDialog.Title>{title}</PrimitiveDialog.Title>
           <PrimitiveDialog.Close asChild><Button variant="ghost" size="icon" aria-label="Close"><X size={19} /></Button></PrimitiveDialog.Close>
