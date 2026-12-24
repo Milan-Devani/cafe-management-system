@@ -4,6 +4,9 @@ import { createClient } from '@supabase/supabase-js'
 export const production = process.env.NODE_ENV === 'production'
 export const demo = !production && !process.env.DATABASE_URL && process.env.ENABLE_DEMO !== 'false'
 export const frontendUrl = new URL(process.env.FRONTEND_URL || 'http://localhost:5173')
+export const allowedFrontendOrigins = production
+  ? [frontendUrl.origin]
+  : [...new Set([frontendUrl.origin, 'http://localhost:5173', 'http://127.0.0.1:5173'])]
 export const port = Number(process.env.PORT) || 5000
 
 const otpProvider = process.env.OTP_PROVIDER || (demo ? 'mock' : 'supabase')

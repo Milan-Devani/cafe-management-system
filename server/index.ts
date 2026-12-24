@@ -7,7 +7,7 @@ import helmet from 'helmet'
 import pino from 'pino'
 import { admin } from './admin.js'
 import { auth } from './auth.js'
-import { demo, frontendUrl, mockOtp, port, production } from './config.js'
+import { allowedFrontendOrigins, demo, mockOtp, port, production } from './config.js'
 import { customerRoutes, publicRoutes } from './customer.js'
 import { db } from './data.js'
 import { attachEvents } from './events.js'
@@ -27,7 +27,7 @@ app.disable('x-powered-by')
 const proxyHops = Number(process.env.TRUST_PROXY_HOPS || 0)
 if (Number.isInteger(proxyHops) && proxyHops > 0) app.set('trust proxy', proxyHops)
 app.use(helmet({ strictTransportSecurity: production ? undefined : false }))
-app.use(cors({ origin: frontendUrl.origin, methods: ['GET', 'POST', 'PATCH', 'DELETE'], allowedHeaders: ['Content-Type', 'Authorization'] }))
+app.use(cors({ origin: allowedFrontendOrigins, methods: ['GET', 'POST', 'PATCH', 'DELETE'], allowedHeaders: ['Content-Type', 'Authorization'] }))
 
 app.use('/api', (req, res, next) => {
   const id = randomUUID()

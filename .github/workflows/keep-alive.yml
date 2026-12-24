@@ -1,0 +1,26 @@
+name: Backend health check
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  health-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check backend and database
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_API_URL }}
+        run: |
+          if [ -z "$BACKEND_URL" ]; then
+            echo 'Set the BACKEND_API_URL repository secret to the Render API origin.' >&2
+            exit 1
+          fi
+          curl --fail --silent --show-error --location --max-time 45 \
+            --retry 2 --retry-all-errors --retry-delay 10 \
+            "${BACKEND_URL%/}/api/health"

@@ -1,6 +1,6 @@
 import { useState, useEffect, type FormEvent } from 'react'
 import QRCode from 'qrcode'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { ExternalLink, Printer, Plus, Armchair, Receipt, QrCode, Ellipsis } from 'lucide-react'
 import type { Table, Cafe, StaffSession, MenuItem } from '../../../shared/models'
 import { Empty, Spinner, Button, Search, Select, statusText, Status, ActionMenu, Dialog, Field } from '../../../shared/ui'
@@ -12,7 +12,7 @@ import { Elapsed } from './Elapsed'
 function TableQr({ table, cafe }: { table: Table; cafe: Cafe }) {
   const [png, setPng] = useState('')
   const [svg, setSvg] = useState('')
-  const address = `${window.location.origin}/menu/${encodeURIComponent(table.qrToken ?? '')}`
+  const address = new URL(`/menu/${encodeURIComponent(table.qrToken ?? '')}`, import.meta.env.VITE_QR_ORIGIN || window.location.origin).href
   useEffect(() => {
     setPng('')
     setSvg('')
@@ -27,7 +27,7 @@ function TableQr({ table, cafe }: { table: Table; cafe: Cafe }) {
   return <>
     <div className="qr-print"><h3>{cafe.name}</h3><p>{table.name}</p>{png ? <img src={png} alt={`Ordering QR for ${table.name}`} /> : <Spinner />}<strong>Scan to order</strong><code>{address}</code></div>
     <div className="dialog-actions">
-      <Button asChild variant="ghost"><Link to={`/menu/${encodeURIComponent(table.qrToken)}`} target="_blank">Open menu <ExternalLink size={14} /></Link></Button>
+      <Button asChild variant="ghost"><a href={address} target="_blank" rel="noreferrer">Open menu <ExternalLink size={14} /></a></Button>
       {png && <Button asChild variant="secondary"><a href={png} download={`${table.name}.png`}>PNG</a></Button>}
       {svg && <Button asChild variant="secondary"><a href={`data:image/svg+xml,${encodeURIComponent(svg)}`} download={`${table.name}.svg`}>SVG</a></Button>}
       <Button disabled={!png} onClick={() => window.print()}><Printer size={16} /> Print</Button>

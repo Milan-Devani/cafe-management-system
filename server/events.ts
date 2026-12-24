@@ -1,7 +1,7 @@
 import type { Server as HttpServer } from 'node:http'
 import { Server } from 'socket.io'
 import { authenticateToken, type Principal } from './auth.js'
-import { frontendUrl, serviceClient } from './config.js'
+import { allowedFrontendOrigins, serviceClient } from './config.js'
 import { db, type QueryRunner } from './data.js'
 import { one } from './http.js'
 import { getPublicCafe, getQr } from './queries.js'
@@ -56,8 +56,8 @@ export async function audit(tx: QueryRunner, staff: { cafeId: string; id: string
 
 export function attachEvents(server: HttpServer) {
   io = new Server(server, {
-    cors: { origin: frontendUrl.origin },
-    allowRequest: (req, done) => done(null, !req.headers.origin || req.headers.origin === frontendUrl.origin),
+    cors: { origin: allowedFrontendOrigins },
+    allowRequest: (req, done) => done(null, !req.headers.origin || allowedFrontendOrigins.includes(req.headers.origin)),
   })
   io.use(async (socket, next) => {
     try {
