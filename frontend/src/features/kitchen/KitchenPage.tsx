@@ -8,6 +8,8 @@ import { Button, Search, Select, Spinner, Empty } from '../../shared/ui'
 import { KitchenTicket } from './KitchenTicket'
 import { TicketOverlay } from './TicketOverlay'
 import { StaffGate } from '../staff/StaffGate'
+import { StaffAlerts } from '../../shared/StaffAlerts'
+import { announceHindi } from '../../shared/announcements'
 import './kitchen.css'
 
 const sourceOptions = [
@@ -63,7 +65,7 @@ function KitchenBoard({ session, logout }: { session: StaffSession; logout: () =
       const added = incoming.filter(order => !known.has(order.id))
       if (added.length > 0) {
         setLastNotice(added.length === 1 ? `New kitchen ticket ${orderNumber(added[0].number)}` : `${added.length} new kitchen tickets`)
-        if (sound) chime()
+        if (sound) { chime(); announceHindi('नया ऑर्डर आया है') }
       }
     }
     seen.current = new Set([...(known || []), ...orders.data.map(order => order.id)])
@@ -79,6 +81,7 @@ function KitchenBoard({ session, logout }: { session: StaffSession; logout: () =
       await audio.current.resume()
       setSound(true)
       chime()
+      announceHindi('आवाज़ चालू है')
     } catch {
       setError('Sound is unavailable on this device.')
     }
@@ -152,6 +155,7 @@ function KitchenBoard({ session, logout }: { session: StaffSession; logout: () =
     </div>}
     {overlay && <TicketOverlay key={overlay.order.id + overlay.type} overlay={overlay} busy={pending.has(overlay.order.id)} error={error} timezone={session.cafe.timezone}
       onClose={() => setOverlay(null)} onChange={change => changeOrder(overlay.order, change, true)} />}
+    <StaffAlerts sound={sound} />
   </main>
 }
 

@@ -108,7 +108,8 @@ export const listOrderSql = `select o.id,o.number,o.source,o.status,o.subtotal,o
   o.table_id,o.table_session_id,o.customer_id,o.rejection_reason,o.priority,o.estimate_minutes,
   t.name table_name,t.number table_number,c.name customer_name,
   coalesce((select jsonb_agg(jsonb_build_object('id',i.id,'menu_item_id',i.menu_item_id,'name',i.name,
-    'quantity',i.quantity,'unit_price',i.unit_price,'customizations',i.customizations,'notes',i.notes,'completed',i.completed)
+    'quantity',i.quantity,'unit_price',i.unit_price,'customizations',i.customizations,'notes',i.notes,'completed',i.completed,
+    'image_url',(select m.image_url from menu_items m where m.cafe_id=i.cafe_id and m.id=i.menu_item_id))
     order by i.created_at,i.id) from order_items i where i.cafe_id=o.cafe_id and i.order_id=o.id),'[]'::jsonb) items
   from orders o left join cafe_tables t on (t.cafe_id,t.id)=(o.cafe_id,o.table_id)
   left join customers c on (c.cafe_id,c.id)=(o.cafe_id,o.customer_id)

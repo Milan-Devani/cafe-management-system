@@ -156,7 +156,7 @@ customerRoutes.post('/requests', rateLimit(25, 60_000), async (req, res) => {
     if (!type) fail(404, 'REQUEST_TYPE_UNAVAILABLE', 'This assistance option is unavailable.')
     const existing = await one(tx, `select id,type,type_id,status,notes,created_at,completed_at from service_requests
       where cafe_id=$1 and table_session_id=$2 and customer_id=$3 and type_id=$4
-        and (status not in ('completed','cancelled') or created_at>now()-interval '60 seconds')
+        and (status not in ('completed','cancelled','declined') or created_at>now()-interval '60 seconds')
       order by created_at desc limit 1`, [guest.cafeId, guest.sessionId, guest.id, type.id])
     if (existing) return existing
     const request = await one<{ id: string }>(tx, `insert into service_requests
@@ -184,7 +184,7 @@ customerRoutes.post('/bill', rateLimit(25, 60_000), async (req, res) => {
     const bill = await getBill(tx, guest.cafeId, session.id)
     if (!bill.order_count) fail(409, 'ORDER_REQUIRED', 'Place an order before requesting a bill.')
     if (!session.bill_requested_at && bill.status !== 'paid') {
-      await tx.query('update table_sessions set bill_requested_at=now() where cafe_id=$1 and id=$2', [guest.cafeId, session.id])
+      await tx.query("update table_sessions set bill_requested_at=now(),bill_alert_status='pending' where cafe_id=$1 and id=$2", [guest.cafeId, session.id])
       await tx.query(`insert into notifications (cafe_id,title,message,type) values ($1,'Bill requested',$2,'table.bill.requested')`, [
         guest.cafeId, `${table.name} has requested the bill.`,
       ])

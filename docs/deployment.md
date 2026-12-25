@@ -11,6 +11,8 @@
 
 Render Free can spin down and has an ephemeral filesystem. Supabase stores operational records. [Render Free service limits](https://render.com/docs/free) and [Supabase database connection modes](https://supabase.com/docs/guides/database/connecting-to-postgres).
 
+For an existing deployment, apply `server/supabase/migrations/202612100012_staff_alerts.sql` before deploying the staff-alert backend. Use the normal migration process; do not rerun the fresh-project SQL setup against an existing database. Both the owner workspace and kitchen show pending service and bill requests. Approving acknowledges a request; declining records the decision and allows a new bill request. Neither action records payment. To hear announcements, staff must enable voice or sound on each screen after opening it; browser and device audio settings still apply.
+
 ## Online payments and fulfillment
 
 Set `PAYMENT_CAFE_SLUG` to the café that owns the merchant account. Keep provider credentials on the API and select the provider in **Settings → Online checkout**. Start with test credentials and review payment links, cancellation, webhook delivery, recovery, and refunds before enabling live charges.

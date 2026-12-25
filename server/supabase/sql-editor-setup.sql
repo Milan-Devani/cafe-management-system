@@ -1,8 +1,8 @@
 -- Cafe Management Software: one-time Supabase SQL Editor setup.
 -- Run the entire file in a fresh project. All schema changes are in one transaction.
--- Generated from the ten files in migrations/ in timestamp order.
+-- Generated from the twelve files in migrations/ in timestamp order.
 -- After a successful run, sync the CLI migration history before any future CLI push:
--- supabase migration repair 202612100001 202612100002 202612100003 202612100004 202612100005 202612100006 202612100007 202612100008 202612100009 202612100010 --status applied --remote
+-- supabase migration repair 202612100001 202612100002 202612100003 202612100004 202612100005 202612100006 202612100007 202612100008 202612100009 202612100010 202612100011 202612100012 --status applied --remote
 
 begin;
 
@@ -1219,6 +1219,50 @@ alter table public.manual_income enable row level security;
 alter table public.cash_closes enable row level security;
 revoke all on public.manual_income,public.cash_closes from public;
 
-commit;
+-- Migration: 202612100011_whatsapp.sql
+-- Optional Baileys messages. Existing WhatsApp Cloud API campaigns remain unchanged.
+alter table public.campaigns add column if not exists baileys_message text;
 
+create table public.whatsapp_receipts (
+  id uuid primary key default gen_random_uuid(),
+  cafe_id uuid not null references public.cafes(id),
+  invoice_id uuid not null,
+  customer_id uuid not null,
+  status text not null default 'pending' check (status in ('pending', 'sending', 'sent', 'failed')),
+  provider_ref text,
+  last_error text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (cafe_id, invoice_id, customer_id),
+  foreign key (cafe_id, invoice_id) references public.invoices(cafe_id, id),
+  foreign key (cafe_id, customer_id) references public.customers(cafe_id, id)
+);
+create index whatsapp_receipts_pending on public.whatsapp_receipts(cafe_id, created_at) where status='pending';
+create index whatsapp_payment_events on public.outbox_events(created_at) where topic='payment.completed';
+alter table public.whatsapp_receipts enable row level security;
+revoke all on table public.whatsapp_receipts from public;
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'anon') then
+    revoke all on table public.whatsapp_receipts from anon;
+  end if;
+  if exists (select 1 from pg_roles where rolname = 'authenticated') then
+    revoke all on table public.whatsapp_receipts from authenticated;
+  end if;
+end
+$$;
+
+-- Migration: 202612100012_staff_alerts.sql
+alter table public.service_requests drop constraint service_requests_status_check;
+alter table public.service_requests add constraint service_requests_status_check
+  check (status in ('pending','requested','acknowledged','in_progress','completed','cancelled','declined'));
+drop index public.service_requests_open;
+create index service_requests_open on public.service_requests(cafe_id, status, created_at)
+  where status not in ('completed','cancelled','declined');
+
+alter table public.table_sessions add column bill_alert_status text
+  check (bill_alert_status in ('pending','acknowledged','declined'));
+
+
+commit;
 select 'Cafe schema installed successfully' as status;

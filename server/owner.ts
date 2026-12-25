@@ -289,15 +289,15 @@ owner.get('/requests', async (req, res) => {
 owner.patch('/requests/:id', async (req, res) => {
   const staff = await getStaff(req, 'floor')
   const id = identifier(req)
-  const { status } = z.object({ status: z.enum(['pending', 'requested', 'acknowledged', 'in_progress', 'completed', 'cancelled']) }).parse(req.body)
+  const { status } = z.object({ status: z.enum(['pending', 'requested', 'acknowledged', 'in_progress', 'completed', 'cancelled', 'declined']) }).parse(req.body)
   const request = await mutate(staff.cafeId, async (tx, emit) => {
     const row = await one<{ status: string; table_session_id: string }>(tx,
       'select * from service_requests where cafe_id=$1 and id=$2 for update', [staff.cafeId, id])
     if (!row) fail(404, 'REQUEST_NOT_FOUND', 'This request could not be found.')
     if (row.status === status) return row
-    if (['completed', 'cancelled'].includes(row.status) || ['pending', 'requested'].includes(status)) fail(409, 'STATUS_CONFLICT', 'This request already moved to another step.')
+    if (['completed', 'cancelled', 'declined'].includes(row.status) || ['pending', 'requested'].includes(status)) fail(409, 'STATUS_CONFLICT', 'This request already moved to another step.')
     const changed = await one(tx, `update service_requests set status=$3,
-      completed_at=case when $3 in ('completed','cancelled') then now() else null end where cafe_id=$1 and id=$2 returning *`, [staff.cafeId, id, status])
+      completed_at=case when $3 in ('completed','cancelled','declined') then now() else null end where cafe_id=$1 and id=$2 returning *`, [staff.cafeId, id, status])
     await audit(tx, staff, `service.request.${status}`, id)
     await emit(`service.request.${status}`, id, row.table_session_id)
     return changed

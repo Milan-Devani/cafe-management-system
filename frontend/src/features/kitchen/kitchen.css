@@ -20,6 +20,11 @@
   gap: .4rem;
 }
 
+.kitchen-item-row { display: flex; align-items: flex-start; gap: .7rem; min-width: 0; }
+.kitchen-item-image { width: 3rem; height: 3rem; flex: 0 0 3rem; border-radius: .55rem; object-fit: cover; background: var(--color-panel); }
+.kitchen-item-placeholder { display: grid; place-items: center; color: var(--color-muted); }
+.kitchen-item-details { min-width: 0; flex: 1; }
+
 .kitchen-sync {
   color: var(--color-success);
   font-size: .82rem;

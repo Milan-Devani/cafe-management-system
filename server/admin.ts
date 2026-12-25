@@ -69,7 +69,7 @@ admin.get('/dashboard', async (req, res) => {
     summary(cafe, days),
     db.query(`${listOrderSql} order by o.created_at desc limit 15`, [staff.cafeId]),
     db.query(`${listTableSql} order by t.number limit 100`, [staff.cafeId]),
-    db.query(`${listRequestsSql} and r.status not in ('completed','cancelled') order by r.created_at desc limit 20`, [staff.cafeId]),
+    db.query(`${listRequestsSql} and r.status not in ('completed','cancelled','declined') order by r.created_at desc limit 20`, [staff.cafeId]),
   ])
   res.json(json({ cafe, ...totals, orders: orders.rows, tables: tables.rows, requests: requests.rows }))
 })

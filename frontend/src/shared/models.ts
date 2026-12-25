@@ -62,6 +62,7 @@ export interface MenuItem {
 export interface OrderItem {
   id: string
   menuItemId?: string
+  imageUrl?: string | null
   name: string
   quantity: number
   unitPrice: number

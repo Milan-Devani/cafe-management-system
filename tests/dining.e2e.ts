@@ -2,9 +2,19 @@ import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 
 test('guest checkout appears live in the kitchen and closes through the owner workspace', async ({ page: owner, browser, request }) => {
+  const captureSpeech = () => {
+    const spoken: string[] = []
+    Object.defineProperty(window, '__spoken', { value: spoken })
+    Object.defineProperty(window.speechSynthesis, 'speak', { value: (utterance: SpeechSynthesisUtterance) => { spoken.push(utterance.text) } })
+  }
+  await owner.addInitScript(captureSpeech)
   const login = await request.post('/api/auth/login', { data: { email: 'owner@emberoak.demo', password: 'EmberOakDemo!' } })
   expect(login.ok()).toBeTruthy()
   const authorization = { Authorization: `Bearer ${(await login.json()).token}` }
+  const initialAlerts = await (await request.get('/api/staff/alerts', { headers: authorization })).json()
+  for (const alert of initialAlerts.requests) {
+    expect((await request.patch(`/api/staff/alerts/request/${alert.id}`, { headers: authorization, data: { decision: 'decline' } })).ok()).toBeTruthy()
+  }
   const floor = await (await request.get('/api/owner/tables', { headers: authorization })).json()
   const table = floor.find((entry: { status: string; qrToken?: string }) => entry.status === 'available' && entry.qrToken)
   expect(table).toBeTruthy()
@@ -12,6 +22,7 @@ test('guest checkout appears live in the kitchen and closes through the owner wo
   await owner.goto('/owner')
   await expect(owner.getByRole('heading', { name: 'Today at Ember & Oak' })).toBeVisible()
   await expect(owner.getByRole('heading', { name: 'Live floor' })).toBeVisible()
+  await owner.getByRole('button', { name: 'Enable voice' }).click()
   await owner.getByRole('link', { name: 'Manage tables' }).click()
   const tile = owner.locator('.table-tile').filter({ has: owner.getByRole('heading', { name: table.name, exact: true }) })
   await tile.getByRole('button', { name: 'Seat guests' }).click()
@@ -20,9 +31,12 @@ test('guest checkout appears live in the kitchen and closes through the owner wo
 
   const kitchenContext = await browser.newContext()
   const kitchen = await kitchenContext.newPage()
+  await kitchen.addInitScript(captureSpeech)
   await kitchen.goto('/kitchen')
   await kitchen.getByRole('button', { name: 'Use demo kitchen account' }).click()
   await expect(kitchen.getByRole('heading', { name: 'Kitchen tickets' })).toBeVisible()
+  await expect(kitchen.locator('.kitchen-board')).toBeVisible()
+  await kitchen.getByRole('button', { name: 'Sound off' }).click()
 
   const guestContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1, acceptDownloads: true })
   const guest = await guestContext.newPage()
@@ -48,6 +62,9 @@ test('guest checkout appears live in the kitchen and closes through the owner wo
   const { number, id } = await order.json()
   const ticket = kitchen.locator('.ticket').filter({ hasText: number })
   await expect(ticket).toBeVisible()
+  await expect(ticket.locator('img.kitchen-item-image')).toBeVisible()
+  await expect.poll(() => kitchen.evaluate(() => (window as unknown as { __spoken: string[] }).__spoken)).toContain('नया ऑर्डर आया है')
+  await expect.poll(() => owner.evaluate(() => (window as unknown as { __spoken: string[] }).__spoken)).toContain('नया ऑर्डर आया है')
   await ticket.getByRole('button', { name: 'Accept order' }).click()
   await ticket.getByRole('button', { name: 'Start preparing' }).click()
   await ticket.getByRole('button', { name: 'Mark as ready' }).click()
@@ -56,12 +73,25 @@ test('guest checkout appears live in the kitchen and closes through the owner wo
 
   await owner.goto(`/owner/orders?order=${id}`)
   await owner.getByRole('dialog').getByRole('button', { name: 'Mark served' }).click()
+  await owner.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
+  await owner.getByRole('button', { name: 'Enable voice' }).click()
+  await owner.goto(`/owner/orders?order=${id}`)
   await expect(guest.getByRole('button', { name: 'Tissues', exact: true })).toBeVisible()
   await guest.getByRole('button', { name: 'Tissues', exact: true }).click()
+  const ownerAlert = owner.getByRole('complementary', { name: 'Guest service alert' })
+  const kitchenAlert = kitchen.getByRole('complementary', { name: 'Guest service alert' })
+  await expect(ownerAlert).toContainText('Tissues', { timeout: 20_000 })
+  await expect(kitchenAlert).toContainText('Tissues', { timeout: 20_000 })
+  await expect.poll(() => kitchen.evaluate(() => (window as unknown as { __spoken: string[] }).__spoken.some(message => message.includes('टिशू')))).toBe(true)
+  await ownerAlert.getByRole('button', { name: 'Approve' }).click()
+  await expect(kitchenAlert).toHaveCount(0, { timeout: 20_000 })
+  await owner.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
   await owner.goto('/owner/requests')
   const assistance = owner.getByRole('row').filter({ hasText: 'Tissues' }).filter({ hasText: table.name })
   await assistance.getByRole('button', { name: 'Complete' }).click()
   await guest.getByRole('button', { name: 'Request bill' }).first().click()
+  await expect(kitchenAlert).toContainText('Bill requested', { timeout: 20_000 })
+  await kitchenAlert.getByRole('button', { name: 'Approve' }).click()
 
   await owner.goto('/owner/tables')
   await tile.getByRole('button', { name: 'Bill', exact: true }).click()

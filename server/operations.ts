@@ -168,7 +168,7 @@ export async function placeOrder(
       }
     }
     if (session.bill_requested_at) {
-      await tx.query('update table_sessions set bill_requested_at=null where cafe_id=$1 and id=$2', [cafeId, session.id])
+      await tx.query('update table_sessions set bill_requested_at=null,bill_alert_status=null where cafe_id=$1 and id=$2', [cafeId, session.id])
     }
     if (staff) await audit(tx, staff, 'order.created', order.id)
     await notice(tx, cafeId, 'New order', 'A new ticket is ready for the kitchen.', 'order.created')
@@ -347,7 +347,7 @@ export async function setTableState(staff: Staff, tableId: string, action: 'seat
         staff.cafeId, session.id,
       ])
       await tx.query(`update service_requests set status='cancelled',completed_at=now()
-        where cafe_id=$1 and table_session_id=$2 and status not in ('completed','cancelled')`, [staff.cafeId, session!.id])
+        where cafe_id=$1 and table_session_id=$2 and status not in ('completed','cancelled','declined')`, [staff.cafeId, session!.id])
       status = 'cleaning'
     }
     if (action === 'clean') {

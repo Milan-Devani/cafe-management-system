@@ -1,0 +1,21 @@
+.staff-alert {
+  position: fixed;
+  z-index: 60;
+  inset: auto 1rem 1rem auto;
+  width: min(22rem, calc(100vw - 2rem));
+  padding: 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: 1rem;
+  background: var(--color-surface);
+  box-shadow: 0 12px 38px rgb(35 23 16 / .18);
+}
+.staff-alert-heading { display: flex; align-items: center; gap: .7rem; }
+.staff-alert-heading strong, .staff-alert-heading small, .staff-alert-content small { display: block; }
+.staff-alert-heading small, .staff-alert-content small { color: var(--color-muted); font-size: .8rem; }
+.staff-alert-icon { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: .7rem; background: var(--color-panel); }
+.staff-alert-content { margin: .9rem 0; }
+.staff-alert-content > strong { font-size: 1.15rem; }
+.staff-alert-content p { margin: .25rem 0; }
+.staff-alert-actions { display: flex; justify-content: flex-end; gap: .55rem; }
+.staff-alert.staff-alert-in-dialog { position: sticky; inset: auto; bottom: 0; width: auto; margin-top: 1rem; box-shadow: 0 4px 18px rgb(35 23 16 / .15); }
+@media (max-width: 480px) { .staff-alert { inset: auto 1rem 1rem; width: auto; } .staff-alert-actions > * { flex: 1; } }

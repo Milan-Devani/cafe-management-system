@@ -102,7 +102,7 @@ export function DiningSummary({ dining, currency, fallbackServices, busy, status
   const billRequested = Boolean(dining.session?.billRequestedAt)
   const services = (dining.serviceTypes || fallbackServices).filter(service => service.active !== false)
   const foundRequest = (id: string) => dining.requests.some(request =>
-    (request.typeId === id || request.serviceTypeId === id) && !['completed', 'cancelled', 'canceled'].includes(request.status)
+    (request.typeId === id || request.serviceTypeId === id) && !['completed', 'cancelled', 'canceled', 'declined'].includes(request.status)
   )
   return (
     <section className="customer-tracking" ref={sectionRef} aria-labelledby="customer-orders-heading">

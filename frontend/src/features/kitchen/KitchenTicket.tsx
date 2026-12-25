@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Clock3, Printer, Flame, TriangleAlert, MoreHorizontal } from 'lucide-react'
+import { Clock3, Printer, Flame, TriangleAlert, MoreHorizontal, Utensils } from 'lucide-react'
 import { type OrderItem, type Order, orderNumber } from '../../shared/models'
 import { lanes, type Change, type Overlay } from './model'
 import { statusText, ActionMenu, Button, Status } from '../../shared/ui'
@@ -35,13 +35,18 @@ export function TicketItem({ item, disabled, allowsChanges, onChange }: {
   onChange: () => void
 }) {
   const customizations = itemCustomizations(item)
+  const [photoFailed, setPhotoFailed] = useState(false)
+  useEffect(() => setPhotoFailed(false), [item.imageUrl])
   return <li className="ticket-item">
-    <div className="kitchen-item-label" data-completed={Boolean(item.completed)}>
-      {allowsChanges && <input type="checkbox" checked={Boolean(item.completed)} onChange={onChange} disabled={disabled} aria-label={`Mark ${item.name} ${item.completed ? 'unfinished' : 'complete'}`} />}
-      <span><strong>{item.quantity}×</strong> {item.name}</span>
+    <div className="kitchen-item-row">
+      {item.imageUrl && !photoFailed ? <img className="kitchen-item-image" src={item.imageUrl} alt="" loading="lazy" onError={() => setPhotoFailed(true)} /> : <span className="kitchen-item-image kitchen-item-placeholder" aria-hidden="true"><Utensils size={17} /></span>}
+      <div className="kitchen-item-details"><div className="kitchen-item-label" data-completed={Boolean(item.completed)}>
+        {allowsChanges && <input type="checkbox" checked={Boolean(item.completed)} onChange={onChange} disabled={disabled} aria-label={`Mark ${item.name} ${item.completed ? 'unfinished' : 'complete'}`} />}
+        <span><strong>{item.quantity}×</strong> {item.name}</span>
+      </div>
+      {customizations && <small>{customizations}</small>}
+      {item.notes && <small className="ticket-item-note">{item.notes}</small>}</div>
     </div>
-    {customizations && <small>{customizations}</small>}
-    {item.notes && <small className="ticket-item-note">{item.notes}</small>}
   </li>
 }
 

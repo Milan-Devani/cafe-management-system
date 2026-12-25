@@ -9,6 +9,8 @@ import { useLive, useAction, useRead, errorText } from '../../shared/api/client'
 import { ActionMenu, Button, statusText, Empty, Dialog, Search } from '../../shared/ui'
 import { Dashboard } from './Dashboard'
 import { canManageOwnerWorkspace } from './permissions'
+import { StaffAlerts } from '../../shared/StaffAlerts'
+import { announceHindi } from '../../shared/announcements'
 
 const OwnerModule = lazy(() => import('./OwnerModule').then((module) => ({default:module.OwnerModule})))
 
@@ -62,6 +64,7 @@ function Workspace({ session, logout }: { session: StaffSession; logout: () => v
   const [sideOpen, setSideOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [showNotices, setShowNotices] = useState(false)
+  const [voiceAlerts, setVoiceAlerts] = useState(false)
   const [noticeFilter,setNoticeFilter] = useState('all')
   const [noticeError,setNoticeError] = useState('')
   const [noticeAction,{isLoading: changingNotice}] = useAction()
@@ -71,6 +74,7 @@ function Workspace({ session, logout }: { session: StaffSession; logout: () => v
   const links = nav.flatMap((group) => group.items)
   const section = links.find((item) => item.path === location.pathname)?.label ?? 'Workspace'
   const canReadNotices = canManage || ['waiter','cashier'].includes(session.user.role)
+  const canHandleAlerts = ['owner','manager','waiter','cashier','kitchen','chef','kitchen_staff'].includes(session.user.role)
   const feed = useRead<Notice[]>(canReadNotices ? '/owner/notifications?limit=75' : null)
   const notifications = feed.data?.filter((entry) => !entry.readAt).length ?? 0
   const visibleNotices = (feed.data ?? []).filter((entry) => noticeFilter==='all' || !entry.readAt)
@@ -127,6 +131,10 @@ function Workspace({ session, logout }: { session: StaffSession; logout: () => v
           <div className="breadcrumb"><span>Workspace</span><ChevronRight size={13} /><strong>{section}</strong></div>
         </div>
         <div className="topbar-actions">
+          {canHandleAlerts && <Button variant="ghost" size="sm" aria-pressed={voiceAlerts} onClick={() => {
+            if (!voiceAlerts && !announceHindi('आवाज़ चालू है')) { setNoticeError('Voice announcements are unavailable on this device.'); setShowNotices(true); return }
+            setVoiceAlerts(!voiceAlerts)
+          }}>{voiceAlerts ? 'Voice on' : 'Enable voice'}</Button>}
           <Button variant="secondary" size="sm" className="search-trigger" onClick={openSearch} aria-label="Search workspace"><SearchIcon size={15} /><span className="search-label">Search</span><kbd className="keyboard">Ctrl K</kbd></Button>
           {canReadNotices && <Button variant="ghost" size="icon" aria-label={`Notifications, ${notifications} unread`} className="notification-button" onClick={() => setShowNotices(true)}>
             <Bell size={18} />{notifications > 0 && <span className="notification-count">{notifications}</span>}
@@ -167,5 +175,6 @@ function Workspace({ session, logout }: { session: StaffSession; logout: () => v
         })}
       </div> : <Empty title={feed.isFetching ? 'Loading notifications' : 'You’re caught up'}/>}
     </Dialog>
+    {canHandleAlerts && <StaffAlerts sound={voiceAlerts} announceOrders />}
   </div>
 }

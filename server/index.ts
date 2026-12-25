@@ -22,6 +22,7 @@ import { partnerSandbox } from './partner-sandbox.js'
 import { register } from './register.js'
 import { whatsappLink, restoreWhatsappLinks, closeWhatsappLinks } from './whatsapp-link.js'
 import { startWhatsappReceipts } from './whatsapp-receipts.js'
+import { staffAlerts } from './staff-alerts.js'
 
 export const app = express()
 const logger = pino()
@@ -55,6 +56,7 @@ app.use('/api', media)
 app.use('/api', checkout)
 app.use('/api/public', publicRoutes)
 app.use('/api/customer', customerRoutes)
+app.use('/api/staff', staffAlerts)
 app.use('/api/owner', whatsappLink, owner, admin, fulfillmentRouter, procurement, partnerSandbox, register)
 app.use('/api/kitchen', kitchen)
 app.use('/api/internal', jobs)
