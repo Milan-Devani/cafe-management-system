@@ -17,6 +17,7 @@ export function Customers({ session }: { session: StaffSession }) {
   ], columns: [{ key: 'name', label: 'Offer' }, { key: 'menuItemId', label: 'Item', values: options }, { key: 'minVisits', label: 'Completed visits' }, { key: 'enabled', label: 'Status', kind: 'status' }] }
     : view === 'campaigns' ? { path: 'campaigns', noun: 'campaign', create: 'Add campaign', fields: [
       { key: 'name', label: 'Campaign name', required: true }, { key: 'templateName', label: 'Approved WhatsApp template name', required: true },
+      ...(import.meta.env.VITE_WHATSAPP_LINKED_ENABLED === 'true' ? [{ key: 'baileysMessage', label: 'Linked WhatsApp message (optional)' }] : []),
       { key: 'templateLanguage', label: 'Template language code', initial: 'en' }, { key: 'inactivityDays', label: 'Days since last visit', initial: 30, min: 1, kind: 'number' },
       { key: 'status', label: 'Campaign status', kind: 'select', options: [['draft','Draft'],['active','Active'],['paused','Paused']], initial: 'draft' },
     ], columns: [{ key: 'name', label: 'Campaign' }, { key: 'templateName', label: 'Template' }, { key: 'inactivityDays', label: 'Inactivity (days)' }, { key: 'status', label: 'Status', kind: 'status' }] }

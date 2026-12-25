@@ -8,7 +8,7 @@ export const jobs = Router()
 const queueName = 'cafe-reactivation'
 let queue: Queue | undefined
 
-type Message = { id: string; phone: string; template_name: string; template_language: string }
+type Message = { id: string; cafe_id: string; phone: string; template_name: string; template_language: string; baileys_message: string | null }
 
 export async function queueReactivation() {
   return db.query(`insert into campaign_recipients(cafe_id,campaign_id,customer_id,cycle_key)
@@ -31,10 +31,10 @@ export async function queueReactivation() {
     on conflict (cafe_id,campaign_id,customer_id,cycle_key) do nothing`)
 }
 
-async function claimMessage() {
+async function claimMessage(linked = false) {
   return db.transaction(async (tx) => {
     const candidate = await one<Message & { eligible: boolean }>(tx, `select
-      r.id,g.phone,c.template_name,c.template_language,
+      r.id,r.cafe_id,g.phone,c.template_name,c.template_language,${linked ? 'c.baileys_message' : 'null::text as baileys_message'},
       (c.status='active' and coalesce(cfg.settings->>'reactivationEnabled','true')='true'
        and g.marketing_consent and g.last_visit_at is not null
        and r.cycle_key=g.last_visit_at::text
@@ -93,6 +93,40 @@ export async function runReactivation(config: { token: string; phoneId: string; 
   return { queued: sweep.rowCount, sent, failed, skipped }
 }
 
+export async function runLinkedReactivation() {
+  const { sendWhatsapp, whatsappConnected } = await import('./whatsapp-link.js')
+  const sweep = await queueReactivation()
+  await db.query("update campaign_recipients set status='failed',last_error='Delivery outcome unknown' where status='sending' and next_attempt_at < now()")
+  let sent = 0, failed = 0, skipped = 0
+  for (let processed = 0; processed < 10; processed++) {
+    const message = await claimMessage(true)
+    if (!message) break
+    if (!message.eligible) { skipped++; continue }
+    if (!message.baileys_message) {
+      await db.query("update campaign_recipients set status='failed',last_error='Linked WhatsApp message is empty' where id=$1 and status='sending'", [message.id])
+      failed++
+      continue
+    }
+    if (!whatsappConnected(message.cafe_id)) {
+      await db.query("update campaign_recipients set status='retry',next_attempt_at=now()+interval '15 minutes',last_error='WhatsApp disconnected' where id=$1 and status='sending'", [message.id])
+      continue
+    }
+    try {
+      const providerRef = await sendWhatsapp(message.cafe_id, message.phone, message.baileys_message)
+      await db.query("update campaign_recipients set status='sent',provider_ref=$2,last_error=null where id=$1 and status='sending'", [message.id, providerRef])
+      sent++
+    } catch {
+      await db.query("update campaign_recipients set status='failed',last_error='Delivery outcome unknown' where id=$1 and status='sending'", [message.id])
+      failed++
+    }
+  }
+  return { queued: sweep.rowCount, sent, failed, skipped }
+}
+
+function runCampaignJob() {
+  return process.env.WHATSAPP_CAMPAIGN_PROVIDER === 'baileys' ? runLinkedReactivation() : runReactivation(providerConfig())
+}
+
 function providerConfig() {
   const token = process.env.WHATSAPP_ACCESS_TOKEN
   const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID || ''
@@ -112,7 +146,7 @@ export function startReactivationWorker() {
     ...(url.protocol === 'rediss:' ? { tls: { servername: url.hostname } } : {}),
   }
   const publisher = new Queue(queueName, { connection: { ...connection, maxRetriesPerRequest: 1, enableOfflineQueue: false } })
-  const worker = new Worker(queueName, () => runReactivation(providerConfig()), { connection })
+  const worker = new Worker(queueName, () => runCampaignJob(), { connection })
   queue = publisher
   const report = (error: Error) => console.error(JSON.stringify({ level: 'error', service: queueName, name: error.name }))
   publisher.on('error', report)
@@ -129,11 +163,11 @@ jobs.post('/reactivation', rateLimit(12, 60_000), async (req, res) => {
   if (!secret || secret.length < 32) fail(503, 'JOB_DISABLED', 'The scheduled job is disabled.')
   const authorization = req.get('Authorization') ?? ''
   if (!timingSafeEqual(Buffer.from(hash(authorization)), Buffer.from(hash(`Bearer ${secret}`)))) fail(401, 'SIGN_IN_REQUIRED', 'This job requires authorization.')
-  const config = providerConfig()
+  if (process.env.WHATSAPP_CAMPAIGN_PROVIDER !== 'baileys') providerConfig()
   if (queue) {
     const job = await queue.add('reactivation', {}, { jobId: `hour-${Math.floor(Date.now() / 3_600_000)}`, removeOnComplete: 96, removeOnFail: 96 })
     res.status(202).json({ jobId: job.id })
     return
   }
-  res.json(await runReactivation(config))
+  res.json(await runCampaignJob())
 })

@@ -30,6 +30,18 @@ For reactivation, create the Vault entries noted in `server/supabase/schedule.ex
 
 Check Cron history and pg_net responses after activation. [Supabase Cron quickstart](https://supabase.com/docs/guides/cron/quickstart) and [Meta Cloud API template request](https://www.postman.com/meta/whatsapp-business-platform/request/o65u5m5/send-message-template-text).
 
+## Optional linked WhatsApp device
+
+The linked-device provider is opt-in and independent of the existing Supabase OTP and Meta Cloud API provider. Baileys is unofficial; connection or delivery can fail or the WhatsApp account may be restricted. Do not enable it for customer verification until a test number has successfully paired and delivered a test OTP. Do not deploy the linked device on Render Free for reliable operation: it sleeps and does not retain its local filesystem. Use one continuously running instance with an absolute `WHATSAPP_SESSION_DIR` on a persistent private disk. Protect and back up that directory as account credentials; do not share it between running instances or commit it to Git. QR codes grant device access and are visible only to signed-in owners.
+
+1. Apply migration `202612100011_whatsapp.sql` using the existing Supabase migration process. Do not re-run the entire setup or seed against an existing cafe.
+2. Set `WHATSAPP_SESSION_DIR` to the persistent disk directory and deploy the backend. In the owner workspace open **Settings → WhatsApp → Connect WhatsApp** and scan the QR from WhatsApp's linked devices screen. Verify it reconnects after a restart.
+3. To use WhatsApp for guest codes, generate a unique random secret of at least 32 characters, set it as `WHATSAPP_OTP_SECRET`, and set `OTP_PROVIDER=baileys`. Keep the secret private and stable across restarts. Codes expire in five minutes and cannot be reused. Switching back to `OTP_PROVIDER=supabase` restores the original provider.
+4. To send text receipts with the item names, paid total and current points, set `WHATSAPP_RECEIPTS_SINCE` to an explicit UTC ISO timestamp, then set `WHATSAPP_RECEIPTS_ENABLED=true`. Only fully paid visits after that timestamp are queued. A disconnected device leaves receipts pending; a send with an unknown outcome is marked failed for review instead of automatically retrying. Receipts are not PDF attachments and the provider acknowledgement is not proof of delivery.
+5. For linked-device reactivation, set `VITE_WHATSAPP_LINKED_ENABLED=true` on the frontend, deploy it, and enter **Linked WhatsApp message** on each campaign. Then set `WHATSAPP_CAMPAIGN_PROVIDER=baileys` on the backend. The existing scheduled reactivation job must still be configured; it rechecks consent and campaign eligibility before sending. Unset the variable to restore Meta Cloud API delivery. Only opted-in customers with eligible active campaigns are contacted.
+
+Keep the new provider disabled until the migration, persistent storage, live pairing and test deliveries have been verified. Do not send a real customer's OTP or promotional messages as a deployment test.
+
 Set `REDIS_URL` to enable the BullMQ worker for reactivation passes. With no Redis configured, the authenticated schedule runs the same bounded pass directly against the PostgreSQL recipient queue.
 
 ## Back up and restore

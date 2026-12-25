@@ -4,6 +4,7 @@ import { useRead, useAction, errorText, money } from '../../../shared/api/client
 import { SwitchTabs, DataState } from '../OwnerControls'
 import { RecordCollection, type RecordConfig } from '../records/RecordCollection'
 import { Field, Select, Button, Spinner, statusText } from '../../../shared/ui'
+import { WhatsappLink } from './WhatsappLink'
 
 export function SettingsModule({ session }: { session: StaffSession }) {
   const [tab, setTab] = useState('settings')
@@ -34,8 +35,8 @@ export function SettingsModule({ session }: { session: StaffSession }) {
     } catch (error) { setFeedback({ error: true, message: errorText(error) }) }
   }
   return <>
-    {session.user.role === 'owner' && <SwitchTabs value={tab} onChange={setTab} tabs={[['settings','Business details'],['staff','Staff accounts']]} />}
-    {tab === 'staff' ? <RecordCollection cafe={session.cafe} config={staffConfig} /> :
+    {session.user.role === 'owner' && <SwitchTabs value={tab} onChange={setTab} tabs={[['settings','Business details'],['staff','Staff accounts'],['whatsapp','WhatsApp']]} />}
+    {tab === 'whatsapp' && session.user.role === 'owner' ? <WhatsappLink /> : tab === 'staff' ? <RecordCollection cafe={session.cafe} config={staffConfig} /> :
       <DataState loading={entity.isLoading} error={entity.error} retry={entity.refetch}>
         {entity.data && <form className="panel editing-panel form-stack" onSubmit={update}>
           <h2>Business details</h2>

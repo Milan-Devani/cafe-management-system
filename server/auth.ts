@@ -1,7 +1,7 @@
-import { scryptSync, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomInt, scryptSync, timingSafeEqual } from 'node:crypto'
 import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
-import { authClient, demo, mockOtp, otpCode } from './config.js'
+import { authClient, demo, mockOtp, otpCode, whatsappOtp } from './config.js'
 import { db } from './data.js'
 import { mutate, revokeSockets } from './events.js'
 import { fail, hash, json, one, phone, qrText, rateLimit, token, uuid } from './http.js'
@@ -166,7 +166,10 @@ const requestSchema = z.object({
   email: z.string().trim().email().max(254).or(z.literal('')).optional(),
   marketingConsent: z.boolean().default(false),
 }).refine((input) => Boolean(input.qr) !== Boolean(input.channel && input.cafe),'Select a table, pickup or delivery.')
-const otpOptions = { expiresIn: 300, resendIn: 45, digits: mockOtp ? 4 : 6, demo: mockOtp }
+const otpOptions = { expiresIn: 300, resendIn: 45, digits: mockOtp ? 4 : 6, demo: mockOtp, channel: whatsappOtp ? 'whatsapp' : 'sms' }
+function whatsappCodeHash(challengeId: string, code: string) {
+  return createHmac('sha256', process.env.WHATSAPP_OTP_SECRET!).update(`${challengeId}:${code}`).digest('hex')
+}
 
 auth.post('/otp/request', rateLimit(20, 10 * 60_000), async (req, res) => {
   const input = requestSchema.parse(req.body)
@@ -198,7 +201,17 @@ auth.post('/otp/request', rateLimit(20, 10 * 60_000), async (req, res) => {
     res.set('Retry-After', String(result.retry))
     fail(429, 'OTP_COOLDOWN', `Wait ${result.retry} seconds before requesting a new code.`)
   }
-  if (!mockOtp) {
+  if (whatsappOtp) {
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0')
+    await db.query('update otp_challenges set code_hash=$2 where id=$1', [result.id, whatsappCodeHash(result.id, code)])
+    try {
+      const { sendWhatsapp } = await import('./whatsapp-link.js')
+      await sendWhatsapp(cafe.id, input.phone, `Your ${cafe.name} verification code is ${code}. It expires in 5 minutes. Do not share this code.`)
+    } catch {
+      await db.query('update otp_challenges set consumed_at=now() where cafe_id=$1 and id=$2', [cafe.id, result.id])
+      fail(503, 'OTP_UNAVAILABLE', 'We could not send a verification code. Please try again shortly.')
+    }
+  } else if (!mockOtp) {
     const client = authClient()
     if (!client) fail(503, 'OTP_UNAVAILABLE', 'Phone verification is temporarily unavailable.')
     const { error } = await client.auth.signInWithOtp({ phone: input.phone })
@@ -219,6 +232,7 @@ interface Challenge {
   email: string | null
   marketing_consent: boolean
   attempts: number
+  code_hash: string | null
 }
 
 export function safeCustomer(customer: Customer) {
@@ -242,6 +256,10 @@ auth.post('/otp/verify', rateLimit(40, 10 * 60_000), async (req, res) => {
     let valid: boolean
     if (mockOtp) {
       valid = timingSafeEqual(Buffer.from(hash(input.code)), Buffer.from(hash(otpCode)))
+    } else if (whatsappOtp) {
+      const expected = current.code_hash || ''
+      const actual = whatsappCodeHash(current.id, input.code)
+      valid = /^[a-f0-9]{64}$/.test(expected) && timingSafeEqual(Buffer.from(expected), Buffer.from(actual))
     } else {
       const client = authClient()
       if (!client) fail(503, 'OTP_UNAVAILABLE', 'Phone verification is temporarily unavailable.')

@@ -46,6 +46,7 @@ const rewards = z.object({ name, menuItemId: uuid, minVisits: z.number().int().m
   minSpend: money.default(0), enabled: z.boolean().default(true), expiresAt: z.iso.datetime({ offset: true }).nullable().default(null) })
 const campaigns = z.object({
   name, templateName: z.string().trim().min(1).max(100).regex(/^[a-z0-9_]+$/),
+  baileysMessage: z.string().trim().max(1000).nullable().optional(),
   templateLanguage: z.string().regex(/^[a-z]{2}(?:_[A-Z]{2})?$/).default('en'),
   inactivityDays: z.number().int().min(1).max(730).default(30), status: z.enum(['draft', 'active', 'paused']).default('draft'),
   settings: z.object({ minVisits: z.number().int().min(1).max(500).optional(), cooldownDays: z.number().int().min(1).max(365).optional() }).default({}),
@@ -92,6 +93,7 @@ const collections: Record<string, Collection> = {
     minVisits: 'min_visits', minSpend: 'min_spend', enabled: 'enabled', expiresAt: 'expires_at' }, sort: 'name',
     read: 'customers', write: 'customers', archive: 'enabled', search: ['name'] },
   campaigns: { table: 'campaigns', schema: campaigns, columns: { name: 'name', templateName: 'template_name',
+    baileysMessage: 'baileys_message',
     templateLanguage: 'template_language', inactivityDays: 'inactivity_days', status: 'status', settings: 'settings' },
     sort: 'created_at desc', read: 'marketing', write: 'marketing', search: ['name'] },
   waitlist: { table: 'waitlist', schema: queue, columns: { name: 'name', phone: 'phone', guests: 'guests', status: 'status', notes: 'notes' },

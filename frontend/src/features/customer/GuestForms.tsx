@@ -9,7 +9,7 @@ import type { CheckoutContext, OtpVerification, CustomerProfile, Loyalty } from 
 
 type Write = ReturnType<typeof useAction>[0]
 
-type OtpChallenge = { challengeId: string; expiresIn: number; resendIn: number; demo: boolean; digits: number }
+type OtpChallenge = { challengeId: string; expiresIn: number; resendIn: number; demo: boolean; digits: number; channel?: 'sms' | 'whatsapp' }
 
 type Identity = z.infer<typeof identitySchema>
 
@@ -112,6 +112,7 @@ export function Identification({ context, requiredEmail, busy, write, onVerified
     return (
       <form className="customer-form" onSubmit={verify}>
         <p>Enter the verification code for <strong>{normalizeNumber(sent.identity.country, sent.identity.phone)}</strong>.</p>
+        {sent.challenge.channel === 'whatsapp' && <p>Check WhatsApp for your verification code.</p>}
         {sent.challenge.demo && <p className="customer-warning">Demo verification is active. Use code <strong>0000</strong>.</p>}
         <OTPInput
           aria-label={`${sent.challenge.digits}-digit verification code`}

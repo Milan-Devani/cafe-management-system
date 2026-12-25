@@ -20,6 +20,8 @@ import { fulfillmentRouter } from './fulfillment.js'
 import { procurement } from './procurement.js'
 import { partnerSandbox } from './partner-sandbox.js'
 import { register } from './register.js'
+import { whatsappLink, restoreWhatsappLinks, closeWhatsappLinks } from './whatsapp-link.js'
+import { startWhatsappReceipts } from './whatsapp-receipts.js'
 
 export const app = express()
 const logger = pino()
@@ -53,7 +55,7 @@ app.use('/api', media)
 app.use('/api', checkout)
 app.use('/api/public', publicRoutes)
 app.use('/api/customer', customerRoutes)
-app.use('/api/owner', owner, admin, fulfillmentRouter, procurement, partnerSandbox, register)
+app.use('/api/owner', whatsappLink, owner, admin, fulfillmentRouter, procurement, partnerSandbox, register)
 app.use('/api/kitchen', kitchen)
 app.use('/api/internal', jobs)
 app.use('/api', (_req, _res, next) => next(new HttpError(404, 'NOT_FOUND', 'This action could not be found.')))
@@ -61,11 +63,14 @@ app.use(sendError)
 
 export function start() {
   const server = createServer(app)
+  void restoreWhatsappLinks().catch(() => console.error('WhatsApp connection restore failed.'))
+  const stopWhatsappReceipts = startWhatsappReceipts()
   const closeEvents = attachEvents(server)
   const closeWorker = startReactivationWorker()
   server.listen(port, '0.0.0.0', () => logger.info({ service: 'cafe-api', port, demo }))
   const cleanup = async () => {
-    await Promise.all([closeEvents(), closeWorker()])
+    stopWhatsappReceipts()
+    await Promise.all([closeEvents(), closeWorker(), closeWhatsappLinks()])
     await db.close()
     server.close()
   }
